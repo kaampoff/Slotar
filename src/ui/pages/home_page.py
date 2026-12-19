@@ -60,6 +60,11 @@ class HomePage(QWidget):
         self._total_count = 0
         self._last_grid_width = -1
         self._relayout_queued = False
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(110)
+        self._search_timer.timeout.connect(self._apply_filter_now)
+        self._filter_active = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -214,13 +219,18 @@ class HomePage(QWidget):
     # ---------- построение ----------
     def refresh_apps(self) -> None:
         self._apps = [dict(a) for a in self.config.apps()]
+        for app in self._apps:
+            app_id = str(app.get("id") or "")
+            if app_id in self._tiles:
+                self._tiles[app_id].set_app(app)
         categories = {"Все"}
         for app in self._apps:
             categories.add(str(app.get("category") or "Другое"))
         if self._category not in categories:
             self._category = "Все"
         self._rebuild_chips(categories)
-        self._rebuild_tiles()
+        self._ensure_tiles()
+        self._apply_filter()
 
     def _rebuild_chips(self, categories: set[str]) -> None:
         while self._chips_layout.count():
@@ -248,21 +258,29 @@ class HomePage(QWidget):
 
     def _on_chip_clicked(self, name: str) -> None:
         self._category = name
-        self._rebuild_tiles()
+        self._search_timer.stop()
+        self._apply_filter()
 
     def _on_search_changed(self, text: str) -> None:
-        self._search = text.strip().lower()
-        self._rebuild_tiles()
+        query = text.strip().lower()
+        if query == self._search:
+            return
+        self._search = query
+        self._search_timer.start()
+
+    def _apply_filter_now(self) -> None:
+        self._apply_filter()
 
     def reset_filter(self) -> None:
         self._search_edit.blockSignals(True)
         self._search_edit.clear()
         self._search_edit.blockSignals(False)
+        self._search_timer.stop()
         self._search = ""
         self._category = "Все"
         for name, btn in self._chips.items():
             btn.setChecked(name == "Все")
-        self._rebuild_tiles()
+        self._apply_filter()
 
     def focus_search(self) -> None:
         self._search_edit.setFocus()
@@ -282,13 +300,29 @@ class HomePage(QWidget):
             result.append(app)
         return result
 
-    def _rebuild_tiles(self) -> None:
-        for tile in self._tiles.values():
-            tile.setParent(None)
-            tile.deleteLater()
-        self._tiles.clear()
-        visible = self._filtered_apps()
-        for app in visible:
+    def _ensure_tiles(self) -> None:
+        """Создаёт плитки один раз и переиспользует их при любых изменениях списка и фильтра."""
+        apps = self._apps
+        current_set = {str(app.get("id") or "") for app in apps}
+        for app_id in list(self._tiles):
+            if app_id not in current_set:
+                tile = self._tiles.pop(app_id)
+                try:
+                    tile.toggle_requested.disconnect()
+                    tile.edit_requested.disconnect()
+                    tile.remove_requested.disconnect()
+                    tile.autostart_requested.disconnect()
+                    tile.open_folder_requested.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                tile.setParent(None)
+                tile.deleteLater()
+        created = False
+        for app in apps:
+            app_id = str(app.get("id") or "")
+            if app_id in self._tiles:
+                continue
+            created = True
             tile = AppTile(app, self._tiles_host)
             tile.toggle_requested.connect(self.toggle_app_requested.emit)
             tile.edit_requested.connect(self.edit_app_requested.emit)
@@ -297,13 +331,33 @@ class HomePage(QWidget):
             tile.open_folder_requested.connect(self.open_folder_requested.emit)
             if self._theme:
                 tile.apply_theme(self._theme)
-            self._tiles[str(app["id"])] = tile
-            state = self._states.get(str(app["id"]))
+            tile.hide()
+            state = self._states.get(app_id)
             if state is not None:
-                tile.update_state(app, state, self._busy.get(str(app["id"])), force=True)
-            elif str(app["id"]) in self._busy:
-                tile.set_busy(self._busy[str(app["id"])])
-        self._layout_tiles(force=True)
+                tile.update_state(app, state, self._busy.get(app_id), force=True)
+            elif app_id in self._busy:
+                tile.set_busy(self._busy[app_id])
+            self._tiles[app_id] = tile
+        if created:
+            for tile in self._tiles.values():
+                tile.hide()
+
+    def _apply_filter(self) -> None:
+        self._filter_active = bool(self._search)
+        visible = self._filtered_apps()
+        visible_ids = {str(app.get("id") or "") for app in visible}
+        shown = 0
+        for app_id, tile in self._tiles.items():
+            should_show = app_id in visible_ids
+            if tile.isVisible() != should_show:
+                tile.setVisible(should_show)
+            if should_show:
+                shown += 1
+        if shown:
+            self._layout_visible_tiles(visible)
+        else:
+            while self._grid.count():
+                self._grid.takeAt(0)
 
         has_apps = bool(self._apps)
         self._empty.setVisible(not has_apps)
@@ -322,11 +376,15 @@ class HomePage(QWidget):
         if not force and width == self._last_grid_width:
             return
         self._last_grid_width = width
+        self._layout_visible_tiles(self._filtered_apps())
+
+    def _layout_visible_tiles(self, visible: list[dict[str, Any]]) -> None:
+        width = max(300, self.width() - 52)
         columns = max(1, min(4, (width + 14) // 300))
-        tiles = list(self._tiles.values())
+        visible_tiles = [self._tiles[str(app.get("id") or "")] for app in visible if str(app.get("id") or "") in self._tiles]
         while self._grid.count():
             self._grid.takeAt(0)
-        for index, tile in enumerate(tiles):
+        for index, tile in enumerate(visible_tiles):
             row, col = divmod(index, columns)
             self._grid.addWidget(tile, row, col)
         for col in range(4):
@@ -404,6 +462,8 @@ class HomePage(QWidget):
         self._theme = theme
         self._stat_running.apply_theme(theme)
         self._stat_launches.apply_theme(theme)
+        for tile in self._tiles.values():
+            tile.apply_theme(theme)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
         return super().eventFilter(watched, event)

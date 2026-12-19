@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -58,10 +58,21 @@ class LibraryPage(QWidget):
         self._theme: dict[str, Any] = {}
         self._all: list[dict[str, Any]] = []
         self._rows: list[dict[str, Any]] = []
+        self._row_pool: dict[tuple[str, str], dict[str, Any]] = {}
+        self._row_widget_ids: set[int] = set()
         self._query = ""
         self._limit = PAGE_SIZE
         self._scanning = False
         self._scan_token = 0
+        self._search_query = ""
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(110)
+        self._search_timer.timeout.connect(self._apply_search_now)
+        self._filtered_cache: list[dict[str, Any]] | None = None
+        self._filtered_query = ""
+        self._added_paths: set[str] = set()
+        self._row_widget_count = 0
         self._bridge = _ScanBridge(self)
         self._bridge.finished.connect(self._on_scan_finished)
 
@@ -126,6 +137,7 @@ class LibraryPage(QWidget):
         root.addWidget(self._placeholder)
         self._placeholder.setVisible(False)
         self._ph_action: Any = None
+        self._ph_action_connected = False
 
         cached = load_library_cache()
         if cached:
@@ -178,7 +190,10 @@ class LibraryPage(QWidget):
                 self._count.setText("Не удалось обновить список")
             return
         self._all = apps or []
+        self._filtered_cache = None
+        self._filtered_query = ""
         self._limit = PAGE_SIZE
+        self._clear_row_pool()
         self._render()
 
     # ---------- отображение ----------
@@ -189,17 +204,26 @@ class LibraryPage(QWidget):
             self._ph_btn.setText(button_text)
             self._ph_btn.setObjectName("Primary" if primary else "Secondary")
             repolish(self._ph_btn)
-            try:
-                self._ph_btn.clicked.disconnect()
-            except Exception:
-                pass
+            if self._ph_action_connected:
+                try:
+                    self._ph_btn.clicked.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
             self._ph_btn.clicked.connect(action)
+            self._ph_action_connected = True
         self._placeholder.setVisible(True)
         self._scroll.setVisible(False)
         self._count.setText("")
 
     def _on_search_changed(self, text: str) -> None:
-        self._query = text.strip().lower()
+        query = text.strip().lower()
+        if query == self._search_query:
+            return
+        self._search_query = query
+        self._search_timer.start()
+
+    def _apply_search_now(self) -> None:
+        self._query = self._search_query
         self._limit = PAGE_SIZE
         self._render()
 
@@ -210,6 +234,8 @@ class LibraryPage(QWidget):
     def _filtered(self) -> list[dict[str, Any]]:
         if not self._query:
             return list(self._all)
+        if self._filtered_cache is not None and self._filtered_query == self._query:
+            return self._filtered_cache
         q = self._query
         scored: list[tuple[int, str, dict[str, Any]]] = []
         for app in self._all:
@@ -229,16 +255,21 @@ class LibraryPage(QWidget):
                 continue
             scored.append((score, name, app))
         scored.sort(key=lambda item: (item[0], item[1]))
-        return [item[2] for item in scored]
+        result = [item[2] for item in scored]
+        self._filtered_cache = result
+        self._filtered_query = self._query
+        return result
 
     def _clear_rows(self) -> None:
+        for row in self._rows:
+            row["widget"].hide()
+        self._rows.clear()
         while self._list_layout.count():
             item = self._list_layout.takeAt(0)
             widget = item.widget()
-            if widget is not None:
+            if widget is not None and id(widget) not in self._row_widget_ids:
                 widget.setParent(None)
                 widget.deleteLater()
-        self._rows.clear()
 
     def _render(self) -> None:
         self._clear_rows()
@@ -251,10 +282,10 @@ class LibraryPage(QWidget):
             return
         self._scroll.setVisible(True)
         self._placeholder.setVisible(False)
-        added_paths = {str(a.get("path") or "").lower() for a in self.config.apps()}
+        self._added_paths = {str(a.get("path") or "").lower() for a in self.config.apps()}
         shown = filtered[: self._limit]
         for entry in shown:
-            row = self._build_row(entry, str(entry.get("path") or "").lower() in added_paths)
+            row = self._row_for(entry)
             self._list_layout.addWidget(row["widget"])
             self._rows.append(row)
         if len(filtered) > len(shown):
@@ -273,6 +304,20 @@ class LibraryPage(QWidget):
         self._list_layout.addStretch(1)
         total = len(self._all)
         self._count.setText(f"Найдено: {len(filtered)} из {total}" if self._query else f"Программ: {total}")
+
+    def _row_for(self, entry: dict[str, Any]) -> dict[str, Any]:
+        path = str(entry.get("path") or "").lower()
+        name = str(entry.get("name") or "")
+        key = (path, name)
+        row = self._row_pool.get(key)
+        if row is None:
+            row = self._build_row(entry, path in self._added_paths)
+            self._row_pool[key] = row
+            self._row_widget_ids.add(id(row["widget"]))
+        added = path in self._added_paths
+        if bool(row.get("added")) != added:
+            self._style_row_button(row, added)
+        return row
 
     def _show_more(self) -> None:
         self._limit += PAGE_SIZE
@@ -303,13 +348,16 @@ class LibraryPage(QWidget):
         btn = QPushButton(widget)
         btn.setFixedWidth(106)
         btn.setCursor(Qt.PointingHandCursor)
-        row = {"widget": widget, "entry": entry, "button": btn, "path": full_path.lower()}
+        row = {"widget": widget, "entry": entry, "button": btn, "path": full_path.lower(), "added": None}
         btn.clicked.connect(lambda _=False, e=dict(entry): self.add_requested.emit(e))
         layout.addWidget(btn)
         self._style_row_button(row, added)
         return row
 
     def _style_row_button(self, row: dict[str, Any], added: bool) -> None:
+        if row.get("added") is added:
+            return
+        row["added"] = added
         btn: QPushButton = row["button"]
         if added:
             btn.setText("Добавлено")
@@ -324,8 +372,16 @@ class LibraryPage(QWidget):
 
     def on_library_changed(self) -> None:
         added_paths = {str(a.get("path") or "").lower() for a in self.config.apps()}
-        for row in self._rows:
+        for row in self._row_pool.values():
             self._style_row_button(row, row["path"] in added_paths)
+
+    def _clear_row_pool(self) -> None:
+        self._clear_rows()
+        for row in self._row_pool.values():
+            row["widget"].setParent(None)
+            row["widget"].deleteLater()
+        self._row_pool.clear()
+        self._row_widget_ids.clear()
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         self._theme = theme
