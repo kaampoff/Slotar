@@ -1,10 +1,12 @@
 """Страница «Автокликер»: настройка интервала, кнопки мыши, точки и запуск по горячей клавише."""
 from __future__ import annotations
 
+import random
+import time
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCursor
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -20,14 +22,129 @@ from PySide6.QtWidgets import (
 )
 
 from core.autoclicker import BUTTON_LABELS, MODE_LABELS, Autoclicker, GlobalHotkey
+from core.themes import resolve_colors
 from ui.theme_manager import repolish
-from ui.widgets import Pill, hline
+from ui.widgets import Pill, ToggleSwitch, hline
+
+
+class ClickSandbox(QWidget):
+    """Безопасная область для проверки автокликера без реальных кликов мышью."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(180)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._theme: dict[str, Any] = {}
+        self._colors = resolve_colors({})
+        self._markers: list[dict[str, Any]] = []
+        self._count = 0
+        self._last_button = ""
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
+
+    def set_theme(self, theme: dict[str, Any]) -> None:
+        self._theme = dict(theme or {})
+        self._colors = resolve_colors(self._theme)
+        self.update()
+
+    def clear(self) -> None:
+        self._markers.clear()
+        self._count = 0
+        self._last_button = ""
+        self._timer.stop()
+        self.update()
+
+    def add_click(self, button: str = "left", manual: bool = False) -> None:
+        self._count += 1
+        self._last_button = button
+        rng = random.Random(self._count * 7919 + sum(ord(ch) for ch in button))
+        x = 0.12 + rng.random() * 0.76
+        y = 0.30 + rng.random() * 0.52
+        self._markers.append({"x": x, "y": y, "button": button, "t": time.perf_counter(), "manual": manual})
+        self._markers = [m for m in self._markers if time.perf_counter() - m["t"] < 1.0][-40:]
+        if not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self.add_click("left", manual=True)
+        elif event.button() == Qt.RightButton:
+            self.add_click("right", manual=True)
+        elif event.button() == Qt.MiddleButton:
+            self.add_click("middle", manual=True)
+        event.accept()
+
+    def _tick(self) -> None:
+        now = time.perf_counter()
+        self._markers = [m for m in self._markers if now - m["t"] < 1.0]
+        if self._markers:
+            self.update()
+        else:
+            self._timer.stop()
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        c = self._colors
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        bg = QColor(c.get("panel_alt", "#1a1d28"))
+        bg.setAlpha(190)
+        p.setPen(QPen(QColor(c.get("border", "#262b3a")), 1.0))
+        p.setBrush(bg)
+        p.drawRoundedRect(rect, 10, 10)
+
+        p.setPen(QPen(QColor(c.get("border", "#262b3a")), 1.0))
+        step = 28
+        for x in range(14, self.width() - 8, step):
+            for y in range(14, self.height() - 8, step):
+                p.drawPoint(x, y)
+
+        now = time.perf_counter()
+        for marker in self._markers:
+            age = max(0.0, now - marker["t"])
+            phase = min(1.0, age / 0.9)
+            cx = marker["x"] * self.width()
+            cy = marker["y"] * self.height()
+            color = QColor(
+                c.get("success", "#2ee6a6") if marker["button"] == "left" else
+                c.get("warning", "#ffd166") if marker["button"] == "right" else
+                c.get("accent_2", "#4da3ff")
+            )
+            ring = QColor(color)
+            ring.setAlpha(int(220 * (1.0 - phase)))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(ring, 2.0))
+            radius = 6 + phase * 38
+            p.drawEllipse(QPointF(cx, cy), radius, radius)
+            dot = QColor(color)
+            dot.setAlpha(220)
+            p.setPen(Qt.NoPen)
+            p.setBrush(dot)
+            p.drawEllipse(QPointF(cx, cy), 3.2, 3.2)
+
+        p.setPen(QPen(QColor(c.get("text_muted", "#8d96ad")), 1.0))
+        font = p.font()
+        font.setPixelSize(12)
+        p.setFont(font)
+        p.drawText(16, 24, f"Песочница · кликов: {self._count}")
+        if self._last_button:
+            label = BUTTON_LABELS.get(self._last_button, self._last_button)
+            p.drawText(QRectF(0, 8, self.width() - 16, 22), int(Qt.AlignRight | Qt.AlignVCenter), f"Последняя кнопка: {label}")
+        if self._count == 0:
+            p.drawText(rect, int(Qt.AlignCenter), "Нажмите «Запустить» или горячую клавишу — здесь появятся отметки кликов")
+        elif self._last_button:
+            p.drawText(rect.adjusted(0, 36, 0, 0), int(Qt.AlignCenter), "Реальные клики мышью в этом режиме не отправляются")
+        p.end()
 
 
 class AutoclickerPage(QWidget):
     notify = Signal(str, str)
     open_settings_requested = Signal()
     hotkey_triggered = Signal()
+    sandbox_clicked = Signal(str)
 
     def __init__(self, config: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -35,6 +152,7 @@ class AutoclickerPage(QWidget):
         self.config = config
         self._theme: dict[str, Any] = {}
         self._clicker = Autoclicker()
+        self._sandbox_clicker = Autoclicker(click_func=self._sandbox_click, move_func=lambda x, y: None)
         self._hotkey = GlobalHotkey()
         self._hotkey_ok = False
         self._hotkey_error = ""
@@ -50,6 +168,7 @@ class AutoclickerPage(QWidget):
         self._refresh_timer.timeout.connect(self._refresh_status)
         self._refresh_timer.start()
         self.hotkey_triggered.connect(self._toggle_clicking)
+        self.sandbox_clicked.connect(self._on_sandbox_click)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -86,6 +205,7 @@ class AutoclickerPage(QWidget):
 
         self._build_control_card(content)
         self._build_settings_card(content)
+        self._build_sandbox_card(content)
         self._content_layout.addStretch(1)
 
         self._load_settings()
@@ -218,6 +338,46 @@ class AutoclickerPage(QWidget):
         layout.addLayout(point_row)
         self._content_layout.addWidget(card)
 
+    def _build_sandbox_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Песочница")
+        desc = QLabel(
+            "Безопасная проверка: включите песочницу и нажмите «Запустить» или горячую клавишу. "
+            "Клики не уходят в систему и не двигают мышь — отметки появятся в области ниже.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        switch_row = QWidget(card)
+        switch_row.setObjectName("Transparent")
+        sr = QHBoxLayout(switch_row)
+        sr.setContentsMargins(0, 0, 0, 0)
+        sr.setSpacing(12)
+        text_col = QVBoxLayout()
+        text_col.setSpacing(1)
+        title = QLabel("Режим песочницы (без реальных кликов)", switch_row)
+        title.setStyleSheet("font-weight: 600;")
+        text_col.addWidget(title)
+        hint = QLabel("Отключите переключатель, чтобы автокликер снова кликал по-настоящему.", switch_row)
+        hint.setObjectName("Small")
+        text_col.addWidget(hint)
+        sr.addLayout(text_col, 1)
+        self._sandbox_switch = ToggleSwitch(switch_row)
+        self._sandbox_switch.toggled.connect(self._on_sandbox_toggled)
+        sr.addWidget(self._sandbox_switch, 0, Qt.AlignVCenter)
+        layout.addWidget(switch_row)
+        self._sandbox = ClickSandbox(card)
+        layout.addWidget(self._sandbox)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        clear_btn = QPushButton("Очистить песочницу", card)
+        clear_btn.setObjectName("Secondary")
+        clear_btn.setCursor(Qt.PointingHandCursor)
+        clear_btn.clicked.connect(self._clear_sandbox)
+        row.addWidget(clear_btn)
+        layout.addLayout(row)
+        self._content_layout.addWidget(card)
+
     # ---------- данные ----------
     def _settings(self) -> dict[str, Any]:
         raw = self.config.settings().get("autoclicker")
@@ -277,8 +437,44 @@ class AutoclickerPage(QWidget):
             return
         self._save_settings()
 
+    def _active_clicker(self) -> Autoclicker:
+        return self._sandbox_clicker if self._sandbox_switch.isChecked() else self._clicker
+
+    def _on_sandbox_toggled(self, checked: bool) -> None:
+        self._active_clicker().stop()
+        if checked:
+            self._clicker.stop()
+        else:
+            self._sandbox_clicker.stop()
+        self._last_status_signature = None
+        self._refresh_status()
+        self.notify.emit(
+            "Песочница включена: реальные клики мышью отключены" if checked else "Песочница выключена: клики снова реальные",
+            "info",
+        )
+
+    def _clear_sandbox(self) -> None:
+        self._sandbox.clear()
+        self._last_status_signature = None
+        self._refresh_status()
+
+    def _sandbox_click(self, flags: int) -> None:
+        mapping = {
+            0x0002: "left",
+            0x0008: "right",
+            0x0020: "middle",
+        }
+        button = mapping.get(int(flags))
+        if button:
+            self.sandbox_clicked.emit(button)
+
+    def _on_sandbox_click(self, button: str) -> None:
+        self._sandbox.add_click(button)
+        self._last_status_signature = None
+        self._refresh_status()
+
     def _start_capture(self) -> None:
-        if self._clicker.running:
+        if self._clicker.running or self._sandbox_clicker.running:
             self.notify.emit("Сначала остановите автокликер", "info")
             return
         self._capture_remaining = 3
@@ -327,34 +523,47 @@ class AutoclickerPage(QWidget):
         return ok, error
 
     def _toggle_clicking(self) -> None:
-        if self._clicker.running:
+        active = self._active_clicker()
+        if active.running:
             self._stop_clicking()
             return
         interval = int(self._interval_spin.value())
         button = str(self._button_combo.currentData() or "left")
         mode = str(self._mode_combo.currentData() or "cursor")
-        if mode == "point" and not self._point:
+        sandbox = self._sandbox_switch.isChecked()
+        if not sandbox and mode == "point" and not self._point:
             self.notify.emit("Сначала выберите точку для кликов", "warning")
             return
         try:
-            self._clicker.start(interval_ms=interval, button=button, mode=mode, point=self._point)
+            if sandbox:
+                self._sandbox.clear()
+                self._sandbox_clicker.start(interval_ms=interval, button=button, mode="cursor", point=None)
+            else:
+                self._clicker.start(interval_ms=interval, button=button, mode=mode, point=self._point)
         except Exception as exc:
             self.notify.emit(f"Не удалось запустить автокликер: {exc}", "error")
             return
+        self._last_status_signature = None
         self._refresh_status()
 
     def _stop_clicking(self) -> None:
+        self._sandbox_clicker.stop()
         self._clicker.stop()
         self._refresh_status()
 
     def _refresh_status(self) -> None:
-        running = self._clicker.running
-        count = self._clicker.count
-        signature = (running, count)
+        active = self._active_clicker()
+        running = active.running
+        count = active.count
+        sandbox = self._sandbox_switch.isChecked()
+        signature = (running, count, sandbox)
         if signature == self._last_status_signature:
             return
         self._last_status_signature = signature
-        self._status_pill.setText("Работает" if running else "Остановлен")
+        if running and sandbox:
+            self._status_pill.setText("Работает · песочница")
+        else:
+            self._status_pill.setText("Работает" if running else "Остановлен")
         self._status_pill.set_tone("on" if running else "off")
         count_text = f"Кликов: {count}"
         if self._count_label.text() != count_text:
@@ -376,7 +585,9 @@ class AutoclickerPage(QWidget):
         self._capture_timer.stop()
         self._refresh_timer.stop()
         self._clicker.stop()
+        self._sandbox_clicker.stop()
         self._hotkey.unregister()
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
-        self._theme = theme
+        self._theme = dict(theme or {})
+        self._sandbox.set_theme(self._theme)

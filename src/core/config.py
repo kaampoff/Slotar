@@ -17,6 +17,18 @@ from core.paths import config_file, data_dir, ensure_dirs
 APP_CATEGORIES = ["Игры", "Работа", "Общение", "Браузеры", "Медиа", "Утилиты", "Другое"]
 CLOSE_MODES = ("soft", "force")
 SCENARIO_ACTIONS = ("launch", "close")
+PAGE_IDS = ["home", "scenarios", "library", "themes", "autoclicker", "monitoring", "settings"]
+PAGE_BINDING_DEFAULTS = {
+    "home": "Ctrl+1",
+    "scenarios": "Ctrl+2",
+    "library": "Ctrl+3",
+    "themes": "Ctrl+4",
+    "autoclicker": "Ctrl+5",
+    "monitoring": "Ctrl+6",
+    "settings": "Ctrl+7",
+}
+SIDEBAR_POSITIONS = ("left", "right", "top", "bottom")
+TILE_STYLES = ("solid", "glass", "blur")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "slotar-neon",
@@ -36,6 +48,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "animation_transitions": True,
     "autoclicker_hotkey": "F6",
     "autoclicker": {"interval": 100, "button": "left", "mode": "cursor", "point": None},
+    "page_bindings": dict(PAGE_BINDING_DEFAULTS),
+    "scenario_hotkeys": {},
+    "tile_style": "solid",
+    "tile_opacity": 100,
+    "sidebar_position": "left",
+    "sidebar_width": 224,
+    "sidebar_order": list(PAGE_IDS),
+    "sidebar_show_discord": True,
+    "sidebar_show_version": True,
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -338,6 +359,9 @@ class ConfigStore:
             self.data["scenarios"] = [s for s in self.scenarios() if s.get("id") != scenario_id]
             if len(self.scenarios()) == before:
                 return False
+            hotkeys = self.settings().get("scenario_hotkeys")
+            if isinstance(hotkeys, dict):
+                hotkeys.pop(scenario_id, None)
             self.save()
             return True
 

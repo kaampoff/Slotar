@@ -22,6 +22,7 @@ from core.config import split_processes
 from core.icons import app_pixmap
 from core.processes import format_uptime
 from core.themes import resolve_colors
+from ui.appearance import tile_stylesheet
 from ui.icons import IconButton
 from ui.theme_manager import repolish
 from ui.widgets import Pill, ToggleSwitch
@@ -83,6 +84,8 @@ class AppTile(QFrame):
         self._state_signature: tuple[Any, ...] | None = None
         self._press_pos: QPoint | None = None
         self._dragging = False
+        self._tile_style = "solid"
+        self._tile_opacity = 100
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 13)
@@ -280,10 +283,20 @@ class AppTile(QFrame):
             self._refresh_theme_dependent()
 
     # ---------- тема ----------
+    def apply_appearance(self, style: str, opacity: int) -> None:
+        self._tile_style = style if style in ("solid", "glass", "blur") else "solid"
+        try:
+            self._tile_opacity = max(20, min(100, int(opacity)))
+        except (TypeError, ValueError):
+            self._tile_opacity = 100
+        if self._theme:
+            self.setStyleSheet(tile_stylesheet(self._theme, self._tile_style, self._tile_opacity))
+
     def apply_theme(self, theme: dict[str, Any]) -> None:
-        self._theme = theme
+        self._theme = dict(theme or {})
         self._refresh_theme_dependent()
         self._switch.apply_theme(theme)
+        self.setStyleSheet(tile_stylesheet(self._theme, self._tile_style, self._tile_opacity))
 
     def _color_for_visual(self) -> str:
         c = resolve_colors(self._theme)

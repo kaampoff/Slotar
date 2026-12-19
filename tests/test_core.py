@@ -23,7 +23,7 @@ if str(SRC) not in sys.path:
 _TMP = tempfile.mkdtemp(prefix="slotar-tests-")
 os.environ.setdefault("SLOTAR_DATA_DIR", _TMP)
 
-from core import autoclicker, autostart, backup, config as config_mod, diagnostics, logger as loglib, processes, scenarios, themes, updater  # noqa: E402
+from core import autoclicker, autostart, backup, config as config_mod, diagnostics, logger as loglib, monitor, processes, scenarios, themes, updater  # noqa: E402
 from core.config import ConfigStore, normalize_app, normalize_scenario, split_processes  # noqa: E402
 
 
@@ -163,6 +163,8 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertEqual(len(scenario["actions"]), 2)
         self.assertEqual(self.store.get_app(app["id"])["name"], "Блокнот")
+        self.store.update_settings(scenario_hotkeys={scenario["id"]: "Ctrl+Alt+F9"})
+        self.assertEqual(self.store.settings()["scenario_hotkeys"][scenario["id"]], "Ctrl+Alt+F9")
 
         updated = self.store.update_app(app["id"], {"autostart": True, "category": "Работа"})
         self.assertTrue(updated["autostart"])
@@ -174,10 +176,13 @@ class ConfigTests(unittest.TestCase):
 
         self.assertTrue(self.store.remove_scenario(scenario["id"]))
         self.assertEqual(self.store.scenarios(), [])
+        self.assertNotIn(scenario["id"], self.store.settings().get("scenario_hotkeys", {}))
 
     def test_config_survives_reload(self):
         self.store.update_settings(theme="aurora", animation_intensity=120)
         self.store.register_launches(3)
+        self.assertEqual(self.store.settings()["page_bindings"]["home"], "Ctrl+1")
+        self.assertEqual(self.store.settings()["sidebar_position"], "left")
         self.store.save()
         reloaded = ConfigStore(Path(self.tmp.name) / "config.json")
         self.assertEqual(reloaded.settings()["theme"], "aurora")
@@ -337,11 +342,42 @@ class AutoclickerAndEffectsTests(unittest.TestCase):
             self.assertFalse(s["animation_garland"])
             self.assertTrue(s["animation_transitions"])
             self.assertEqual(s["autoclicker"]["interval"], 100)
+            self.assertEqual(s["tile_style"], "solid")
+            self.assertEqual(s["tile_opacity"], 100)
+            self.assertEqual(s["sidebar_position"], "left")
+            self.assertEqual(len(s["page_bindings"]), 7)
+            self.assertEqual(s["page_bindings"]["monitoring"], "Ctrl+6")
         finally:
             try:
                 store.path.unlink()
             except OSError:
                 pass
+
+    def test_tile_styles_and_new_black_themes(self):
+        from ui import appearance
+
+        solid = appearance.tile_stylesheet(themes.BUILTIN_THEMES[0], "solid", 100)
+        blur = appearance.tile_stylesheet(themes.BUILTIN_THEMES[0], "blur", 60)
+        self.assertIn("rgba(", solid)
+        self.assertIn("rgba(", blur)
+        self.assertNotEqual(solid, blur)
+        ids = {t["id"] for t in themes.BUILTIN_THEMES}
+        self.assertGreaterEqual(len(themes.BUILTIN_THEMES), 19)
+        for theme_id in ("obsidian-cyan", "obsidian-violet", "obsidian-amber", "obsidian-lime", "obsidian-rose", "obsidian-gold", "obsidian-ice", "obsidian-crimson", "obsidian-teal"):
+            self.assertIn(theme_id, ids)
+        for theme in themes.BUILTIN_THEMES:
+            self.assertEqual(set(theme["colors"].keys()), set(themes.COLOR_KEYS))
+            themes.resolve_colors(theme)
+
+    def test_monitor_snapshot_is_fast(self):
+        monitor.get_monitor_snapshot.__globals__["_SNAPSHOT"]["ts"] = 0.0
+        with mock.patch.object(monitor.psutil, "swap_memory", side_effect=AssertionError("swap_memory must not be called")):
+            snap = monitor.get_monitor_snapshot(force=True)
+        for key in ("cpu_total", "cpu_per_core", "ram_total", "ram_percent", "swap_percent", "uptime", "disks"):
+            self.assertIn(key, snap)
+        self.assertGreater(len(snap["cpu_per_core"]), 0)
+        self.assertGreater(snap["ram_total"], 0)
+        self.assertIn("МБ", monitor.format_bytes(1024 * 1024))
 
 
 class ProcessMonitoringTests(unittest.TestCase):

@@ -11,8 +11,10 @@ from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRe
 from PySide6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QFrame,
     QGraphicsOpacityEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -30,7 +32,8 @@ from core import logger as loglib
 from core import scenarios as scenario_core
 from core import themes as theme_lib
 from core import updater
-from core.config import ConfigStore
+from core.autoclicker import GlobalHotkey
+from core.config import PAGE_BINDING_DEFAULTS, PAGE_IDS, ConfigStore
 from core.icons import app_icon
 from core.logger import get_logger
 from core.paths import updates_dir
@@ -38,8 +41,6 @@ from core.processes import (
     ProcessTracker,
     app_state,
     close_app,
-    format_uptime,
-    get_system_stats,
     invalidate_snapshot,
     launch_app,
 )
@@ -50,6 +51,7 @@ from ui.effects import AnimatedBackground, EffectsOverlay
 from ui.pages.autoclicker_page import AutoclickerPage
 from ui.pages.home_page import HomePage
 from ui.pages.library_page import LibraryPage, guess_category
+from ui.pages.monitoring_page import MonitoringPage
 from ui.pages.scenarios_page import ScenariosPage
 from ui.pages.settings_page import SettingsPage
 from ui.pages.themes_page import ThemesPage
@@ -118,6 +120,7 @@ class MainWindow(QMainWindow):
     scenario_stop_finished = Signal(str, object)
     stop_all_finished = Signal(object)
     autostart_finished = Signal(object)
+    scenario_hotkey_triggered = Signal(str)
 
     def __init__(
         self,
@@ -158,6 +161,8 @@ class MainWindow(QMainWindow):
         self._animations_enabled = False
         self._transitions_enabled = False
         self._transition_anim: QPropertyAnimation | None = None
+        self._page_shortcuts: list[QShortcut] = []
+        self._scenario_hotkeys: dict[str, GlobalHotkey] = {}
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
@@ -176,7 +181,13 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
 
         self._apply_theme(self.theme, persist=False)
+        self._apply_sidebar_settings()
+        self._apply_tile_appearance()
         self._apply_effects_settings()
+        self._apply_scenario_hotkeys()
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._unregister_scenario_hotkeys)
         self._refresh_views()
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(1000)
@@ -205,25 +216,26 @@ class MainWindow(QMainWindow):
 
         body = QWidget(self._root)
         body.setObjectName("Transparent")
-        body_layout = QHBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(0)
+        self._body_grid = QGridLayout(body)
+        self._body_grid.setContentsMargins(0, 0, 0, 0)
+        self._body_grid.setSpacing(0)
         root_layout.addWidget(body, 1)
 
-        # ---------- Боковая панель ----------
-        sidebar = QFrame(body)
-        sidebar.setObjectName("Sidebar")
-        sidebar.setProperty("_qss_dynamic", True)
-        sidebar.setAttribute(Qt.WA_StyledBackground, True)
-        sidebar.setFixedWidth(224)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(14, 16, 14, 14)
-        side.setSpacing(6)
+        # ---------- Боковая панель (положение и порядок кнопок настраиваются) ----------
+        self._sidebar = QFrame(body)
+        self._sidebar.setObjectName("Sidebar")
+        self._sidebar.setProperty("_qss_dynamic", True)
+        self._sidebar.setProperty("side", "left")
+        self._sidebar.setAttribute(Qt.WA_StyledBackground, True)
+        self._sidebar.setFixedWidth(224)
+        self._side_layout = QBoxLayout(QBoxLayout.TopToBottom, self._sidebar)
+        self._side_layout.setContentsMargins(14, 16, 14, 14)
+        self._side_layout.setSpacing(6)
 
-        nav_caption = QLabel("Разделы", sidebar)
-        nav_caption.setObjectName("Caption")
-        side.addWidget(nav_caption)
-        side.addSpacing(2)
+        self._nav_caption = QLabel("Разделы", self._sidebar)
+        self._nav_caption.setObjectName("Caption")
+        self._side_layout.addWidget(self._nav_caption)
+        self._side_layout.addSpacing(2)
 
         self._stack = QStackedWidget(body)
         self._stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
@@ -233,6 +245,7 @@ class MainWindow(QMainWindow):
         self.library_page = LibraryPage(self.config, self._stack, autoload=False)
         self.themes_page = ThemesPage(self.theme["id"], self._stack)
         self.autoclicker_page = AutoclickerPage(self.config, self._stack)
+        self.monitoring_page = MonitoringPage(self.config, self._stack)
         self.settings_page = SettingsPage(self.config, self._stack)
         self._pages = [
             self.home_page,
@@ -240,63 +253,50 @@ class MainWindow(QMainWindow):
             self.library_page,
             self.themes_page,
             self.autoclicker_page,
+            self.monitoring_page,
             self.settings_page,
         ]
         for page in self._pages:
             self._stack.addWidget(page)
 
+        self._nav_host = QWidget(self._sidebar)
+        self._nav_host.setObjectName("Transparent")
+        self._nav_layout = QBoxLayout(QBoxLayout.TopToBottom, self._nav_host)
+        self._nav_layout.setContentsMargins(0, 0, 0, 0)
+        self._nav_layout.setSpacing(6)
+        self._side_layout.addWidget(self._nav_host)
+
         self._nav_buttons: list[NavButton] = []
+        self._nav_map: dict[str, NavButton] = {}
         nav_defs = [
             ("home", "Главная", "Ctrl+1", "library"),
             ("scenarios", "Сценарии", "Ctrl+2", "scenarios"),
             ("library", "Библиотека", "Ctrl+3", "library"),
             ("themes", "Темы", "Ctrl+4", "themes"),
             ("autoclicker", "Автокликер", "Ctrl+5", "clock"),
-            ("settings", "Настройки", "Ctrl+6", "settings"),
+            ("monitoring", "Мониторинг", "Ctrl+6", "cpu"),
+            ("settings", "Настройки", "Ctrl+7", "settings"),
         ]
         for index, (key, text, hint, icon_name) in enumerate(nav_defs):
-            btn = NavButton(icon_name, text, hint, sidebar)
+            btn = NavButton(icon_name, text, hint, self._nav_host)
             btn.clicked.connect(lambda _=False, i=index: self.go_to(i))
-            side.addWidget(btn)
+            self._nav_layout.addWidget(btn)
             self._nav_buttons.append(btn)
+            self._nav_map[key] = btn
         self._nav_buttons[0].setChecked(True)
-        side.addSpacing(8)
-        side.addStretch(1)
+        self._side_layout.addStretch(1)
 
-        # Мини-монитор системы
-        monitor = QFrame(sidebar)
-        monitor.setObjectName("ServerCard")
-        mon_layout = QVBoxLayout(monitor)
-        mon_layout.setContentsMargins(12, 10, 12, 11)
-        mon_layout.setSpacing(5)
-        mon_title = QLabel("Система", monitor)
-        mon_title.setObjectName("Caption")
-        mon_layout.addWidget(mon_title)
-        self._cpu_meter = SysMeter("Процессор", "accent", monitor)
-        self._ram_meter = SysMeter("Память", "accent_2", monitor)
-        mon_layout.addWidget(self._cpu_meter)
-        mon_layout.addWidget(self._ram_meter)
-        self._sys_uptime_label = QLabel("ПК работает —", monitor)
-        self._sys_uptime_label.setObjectName("FieldHint")
-        self._sys_uptime_label.setWordWrap(True)
-        mon_layout.addWidget(self._sys_uptime_label)
-        side.addWidget(monitor)
-        side.addSpacing(4)
-
-        self._discord_btn = QPushButton("Discord", sidebar)
+        self._discord_btn = QPushButton("Discord", self._sidebar)
         self._discord_btn.setObjectName("Secondary")
         self._discord_btn.setCursor(Qt.PointingHandCursor)
         self._discord_btn.setToolTip(DISCORD_URL)
         self._discord_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(DISCORD_URL)))
-        side.addWidget(self._discord_btn)
-        side_footer = QLabel(f"Slotar v{__version__}", sidebar)
-        side_footer.setObjectName("FieldHint")
-        side_footer.setAlignment(Qt.AlignCenter)
-        side.addWidget(side_footer)
+        self._side_layout.addWidget(self._discord_btn)
+        self._side_footer = QLabel(f"Slotar v{__version__}", self._sidebar)
+        self._side_footer.setObjectName("FieldHint")
+        self._side_footer.setAlignment(Qt.AlignCenter)
+        self._side_layout.addWidget(self._side_footer)
 
-        body_layout.addWidget(sidebar)
-        body_layout.addWidget(self._stack, 1)
-        self._sidebar = sidebar
         self._body = body
 
         # ---------- Тосты и ручка изменения размера ----------
@@ -314,7 +314,7 @@ class MainWindow(QMainWindow):
         self._titlebar.minimize_requested.connect(self.showMinimized)
         self._titlebar.maximize_requested.connect(self._toggle_maximize)
         self._titlebar.close_requested.connect(self.close)
-        self._titlebar.update_clicked.connect(lambda: self.go_to(5))
+        self._titlebar.update_clicked.connect(lambda: self.go_to(6))
 
         self.home_page.add_app_requested.connect(self._on_add_app)
         self.home_page.open_library_requested.connect(lambda: self.go_to(2))
@@ -345,11 +345,16 @@ class MainWindow(QMainWindow):
         self.settings_page.update_install_requested.connect(self._on_update_install)
         self.settings_page.backup_imported.connect(self._on_backup_imported)
         self.settings_page.autoclicker_hotkey_changed.connect(self._on_autoclicker_hotkey_changed)
+        self.settings_page.page_bindings_changed.connect(self._on_page_bindings_changed)
+        self.settings_page.scenario_hotkeys_changed.connect(self._on_scenario_hotkeys_changed)
+        self.settings_page.tile_appearance_changed.connect(self._apply_tile_appearance)
+        self.settings_page.sidebar_changed.connect(self._apply_sidebar_settings)
         self.settings_page.effects_changed.connect(self._apply_effects_settings)
         self.settings_page.notify.connect(self.show_toast)
 
         self.autoclicker_page.notify.connect(self.show_toast)
-        self.autoclicker_page.open_settings_requested.connect(lambda: self.go_to(5))
+        self.autoclicker_page.open_settings_requested.connect(lambda: self.go_to(6))
+        self.scenario_hotkey_triggered.connect(self._run_scenario)
 
         self.app_op_finished.connect(self._on_app_op_finished)
         self.scenario_run_finished.connect(self._on_scenario_run_finished)
@@ -358,14 +363,77 @@ class MainWindow(QMainWindow):
         self.autostart_finished.connect(self._on_autostart_finished)
 
     def _build_shortcuts(self) -> None:
-        for index in range(len(self._pages)):
-            shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
+        self._apply_page_bindings()
+        self._fixed_shortcuts = [
+            QShortcut(QKeySequence("Ctrl+N"), self, activated=self._on_add_app),
+            QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_home_search),
+            QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_library_search),
+            QShortcut(QKeySequence("F5"), self, activated=self._on_f5),
+            QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_escape),
+        ]
+
+    def _apply_page_bindings(self) -> None:
+        for shortcut in self._page_shortcuts:
+            try:
+                shortcut.setEnabled(False)
+                shortcut.deleteLater()
+            except Exception:
+                pass
+        self._page_shortcuts.clear()
+        settings = self.config.settings()
+        bindings = dict(PAGE_BINDING_DEFAULTS)
+        raw = settings.get("page_bindings")
+        if isinstance(raw, dict):
+            bindings.update({str(k): str(v) for k, v in raw.items()})
+        for index, pid in enumerate(PAGE_IDS):
+            text = str(bindings.get(pid) or "").strip()
+            if not text:
+                continue
+            sequence = QKeySequence(text)
+            if sequence.isEmpty():
+                continue
+            shortcut = QShortcut(sequence, self)
             shortcut.activated.connect(lambda i=index: self.go_to(i))
-        QShortcut(QKeySequence("Ctrl+N"), self, activated=self._on_add_app)
-        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_home_search)
-        QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_library_search)
-        QShortcut(QKeySequence("F5"), self, activated=self._on_f5)
-        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_escape)
+            self._page_shortcuts.append(shortcut)
+
+    def _on_page_bindings_changed(self) -> None:
+        self._apply_page_bindings()
+        self.show_toast("Бинды разделов обновлены", "success")
+
+    def _apply_scenario_hotkeys(self) -> list[str]:
+        self._unregister_scenario_hotkeys()
+        settings = self.config.settings()
+        raw = settings.get("scenario_hotkeys")
+        mapping = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        errors: list[str] = []
+        for scenario in self.config.scenarios():
+            sid = str(scenario.get("id") or "")
+            text = mapping.get(sid, "").strip()
+            if not sid or not text:
+                continue
+            hotkey = GlobalHotkey()
+            ok, error = hotkey.register(text, lambda s=sid: self.scenario_hotkey_triggered.emit(s))
+            if ok:
+                self._scenario_hotkeys[sid] = hotkey
+            else:
+                errors.append(f"«{scenario.get('name') or sid}»: {error}")
+                log.warning("Не удалось назначить бинд сценария «%s» (%s): %s", scenario.get("name"), text, error)
+        return errors
+
+    def _unregister_scenario_hotkeys(self) -> None:
+        for hotkey in list(self._scenario_hotkeys.values()):
+            try:
+                hotkey.unregister()
+            except Exception:
+                pass
+        self._scenario_hotkeys.clear()
+
+    def _on_scenario_hotkeys_changed(self) -> None:
+        errors = self._apply_scenario_hotkeys()
+        if errors:
+            self.show_toast(f"Не удалось назначить бинд: {errors[0]}", "warning", 5200)
+        else:
+            self.show_toast("Бинды сценариев обновлены", "success")
 
     # ======================================================================
     # Навигация
@@ -396,7 +464,7 @@ class MainWindow(QMainWindow):
         self.library_page.focus_search()
 
     def _on_f5(self) -> None:
-        self.go_to(5)
+        self.go_to(6)
         self.update_manager.check(manual=True)
 
     def _on_escape(self) -> None:
@@ -494,7 +562,7 @@ class MainWindow(QMainWindow):
             self.show_toast(f"Не удалось изменить автозапуск: {message}", "error", 5000)
 
     def _on_tray_check_updates(self) -> None:
-        self.go_to(5)
+        self.go_to(6)
         self.show_window()
         self.update_manager.check(manual=True)
 
@@ -530,7 +598,7 @@ class MainWindow(QMainWindow):
         self.update_manager.check(manual=True)
 
     def _on_update_install(self) -> None:
-        self.go_to(5)
+        self.go_to(6)
         info = self.update_manager.info or self._last_update_info
         if self.update_manager.state == "available" or (self.update_manager.state == "error" and info):
             self.update_manager.install()
@@ -637,10 +705,14 @@ class MainWindow(QMainWindow):
             self.config.set_setting("theme", theme["id"])
         self.themes_page.reload(theme["id"])
         self._apply_theme(theme, persist=False)
+        self._apply_sidebar_settings()
+        self._apply_tile_appearance()
         self._apply_effects_settings()
+        self._apply_page_bindings()
         self._refresh_views()
         self.settings_page.refresh_from_config()
         self.autoclicker_page.reload_from_config()
+        self._apply_scenario_hotkeys()
         self._tick()
 
     # ======================================================================
@@ -651,7 +723,6 @@ class MainWindow(QMainWindow):
         loglib.heartbeat("ui-выполняется")
         try:
             self._refresh_states()
-            system = get_system_stats()
             stats = self.config.stats()
             total = len(self.config.apps())
             self.home_page.update_stats(
@@ -659,11 +730,6 @@ class MainWindow(QMainWindow):
                 int(stats.get("launches_today") or 0),
                 int(stats.get("total_launches") or 0),
             )
-            cpu = float(system.get("cpu") or 0.0)
-            ram = float(system.get("ram_percent") or 0.0)
-            self._cpu_meter.set_value(cpu, f"{cpu:.0f}%")
-            self._ram_meter.set_value(ram, f"{ram:.0f}%")
-            self._sys_uptime_label.setText(f"ПК работает: {format_uptime(system.get('pc_uptime') or 0, compact=True)}")
 
             self._nav_buttons[0].set_badge(str(self._running_count) if self._running_count else "")
             scenario_badge = len(self._scenario_active) + len(self._scenario_running)
@@ -907,6 +973,103 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_overlay_effects"):
             self._overlay_effects.set_window_visible(visible)
 
+    def _apply_tile_appearance(self) -> None:
+        settings = self.config.settings()
+        style = str(settings.get("tile_style") or "solid")
+        try:
+            opacity = int(settings.get("tile_opacity") or 100)
+        except (TypeError, ValueError):
+            opacity = 100
+        if hasattr(self, "home_page"):
+            self.home_page.apply_appearance_settings(style, opacity)
+
+    def _apply_sidebar_settings(self) -> None:
+        if not hasattr(self, "_sidebar"):
+            return
+        settings = self.config.settings()
+        pos = str(settings.get("sidebar_position") or "left").lower()
+        if pos not in ("left", "right", "top", "bottom"):
+            pos = "left"
+        try:
+            width = max(180, min(320, int(settings.get("sidebar_width") or 224)))
+        except (TypeError, ValueError):
+            width = 224
+        show_discord = bool(settings.get("sidebar_show_discord", True))
+        show_version = bool(settings.get("sidebar_show_version", True))
+        raw_order = settings.get("sidebar_order")
+        order = [str(x) for x in raw_order] if isinstance(raw_order, list) else []
+        order = [pid for pid in order if pid in self._nav_map]
+        for pid in PAGE_IDS:
+            if pid not in order:
+                order.append(pid)
+
+        vertical = pos in ("left", "right")
+        if vertical:
+            self._sidebar.setFixedWidth(width)
+            self._sidebar.setMinimumHeight(0)
+            self._sidebar.setMaximumHeight(16777215)
+            self._side_layout.setDirection(QBoxLayout.TopToBottom)
+            self._side_layout.setContentsMargins(14, 16, 14, 14)
+            self._nav_layout.setDirection(QBoxLayout.TopToBottom)
+            self._nav_caption.setVisible(True)
+            self._discord_btn.setVisible(show_discord)
+            self._side_footer.setVisible(show_version)
+            for btn in self._nav_buttons:
+                btn.setMinimumWidth(0)
+                btn.setMaximumWidth(16777215)
+        else:
+            self._sidebar.setFixedHeight(66)
+            self._sidebar.setMinimumWidth(0)
+            self._sidebar.setMaximumWidth(16777215)
+            self._side_layout.setDirection(QBoxLayout.LeftToRight)
+            self._side_layout.setContentsMargins(12, 10, 12, 10)
+            self._nav_layout.setDirection(QBoxLayout.LeftToRight)
+            self._nav_caption.setVisible(False)
+            self._discord_btn.setVisible(False)
+            self._side_footer.setVisible(False)
+            for btn in self._nav_buttons:
+                btn.setMinimumWidth(0)
+                btn.setMaximumWidth(128)
+
+        while self._nav_layout.count():
+            self._nav_layout.takeAt(0)
+        for pid in order:
+            btn = self._nav_map.get(pid)
+            if btn is not None:
+                self._nav_layout.addWidget(btn)
+                btn.show()
+
+        if hasattr(self, "_body_grid"):
+            while self._body_grid.count():
+                self._body_grid.takeAt(0)
+            for col in range(2):
+                self._body_grid.setColumnStretch(col, 0)
+            for row in range(2):
+                self._body_grid.setRowStretch(row, 0)
+            if pos == "left":
+                self._body_grid.addWidget(self._sidebar, 0, 0)
+                self._body_grid.addWidget(self._stack, 0, 1)
+                self._body_grid.setColumnStretch(1, 1)
+                self._body_grid.setRowStretch(0, 1)
+            elif pos == "right":
+                self._body_grid.addWidget(self._stack, 0, 0)
+                self._body_grid.addWidget(self._sidebar, 0, 1)
+                self._body_grid.setColumnStretch(0, 1)
+                self._body_grid.setRowStretch(0, 1)
+            elif pos == "top":
+                self._body_grid.addWidget(self._sidebar, 0, 0)
+                self._body_grid.addWidget(self._stack, 1, 0)
+                self._body_grid.setColumnStretch(0, 1)
+                self._body_grid.setRowStretch(1, 1)
+            else:
+                self._body_grid.addWidget(self._stack, 0, 0)
+                self._body_grid.addWidget(self._sidebar, 1, 0)
+                self._body_grid.setColumnStretch(0, 1)
+                self._body_grid.setRowStretch(0, 1)
+        self._sidebar.setProperty("side", pos)
+        repolish(self._sidebar)
+        self._position_overlays()
+
     def _on_pin_requested(self, app_id: str, pinned: bool) -> None:
         updated = self.config.set_pinned(app_id, bool(pinned))
         if updated is None:
@@ -1127,7 +1290,9 @@ class MainWindow(QMainWindow):
             return
         self.config.remove_scenario(scenario_id)
         self._scenario_active.pop(scenario_id, None)
+        self._apply_scenario_hotkeys()
         self._refresh_views()
+        self.settings_page.refresh_from_config()
         self.show_toast(f"Сценарий «{scenario.get('name')}» удалён", "info")
 
     def _run_scenario(self, scenario_id: str) -> None:

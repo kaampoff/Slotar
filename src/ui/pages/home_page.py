@@ -57,6 +57,11 @@ class HomePage(QWidget):
         self._haystacks: dict[str, str] = {}
         self._category = "Все"
         self._search = ""
+        try:
+            self._tile_style = str(self.config.settings().get("tile_style") or "solid")
+            self._tile_opacity = int(self.config.settings().get("tile_opacity") or 100)
+        except (TypeError, ValueError, AttributeError):
+            self._tile_style, self._tile_opacity = "solid", 100
         self._update_info: dict[str, Any] | None = None
         self._running_count = 0
         self._stats_signature: tuple[int, int, int, int] | None = None
@@ -343,6 +348,7 @@ class HomePage(QWidget):
                 continue
             created = True
             tile = AppTile(app, self._tiles_host)
+            tile.apply_appearance(self._tile_style, self._tile_opacity)
             tile.toggle_requested.connect(self.toggle_app_requested.emit)
             tile.edit_requested.connect(self.edit_app_requested.emit)
             tile.remove_requested.connect(self.remove_app_requested.emit)
@@ -478,6 +484,15 @@ class HomePage(QWidget):
 
     def hide_update(self) -> None:
         self._update_banner.setVisible(False)
+
+    def apply_appearance_settings(self, style: str, opacity: int) -> None:
+        self._tile_style = style if style in ("solid", "glass", "blur") else "solid"
+        try:
+            self._tile_opacity = max(20, min(100, int(opacity)))
+        except (TypeError, ValueError):
+            self._tile_opacity = 100
+        for tile in self._tiles.values():
+            tile.apply_appearance(self._tile_style, self._tile_opacity)
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         self._theme = theme

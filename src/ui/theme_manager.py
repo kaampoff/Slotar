@@ -62,8 +62,13 @@ QWidget#Root[maximized="true"] { border: 0px; border-radius: 0px; }
 
 QFrame#TitleBar { background-color: $bg_soft; border: none; border-bottom: 1px solid $border; border-top-left-radius: 12px; border-top-right-radius: 12px; }
 QFrame#TitleBar[maximized="true"] { border-radius: 0px; }
-QFrame#Sidebar { background-color: $bg_soft; border: none; border-right: 1px solid $border; border-bottom-left-radius: 12px; }
-QFrame#Sidebar[maximized="true"] { border-bottom-left-radius: 0px; }
+QFrame#Sidebar { background-color: $bg_soft; border: none; }
+QFrame#Sidebar[side="left"] { border-right: 1px solid $border; border-bottom-left-radius: 12px; }
+QFrame#Sidebar[side="left"][maximized="true"] { border-bottom-left-radius: 0px; }
+QFrame#Sidebar[side="right"] { border-left: 1px solid $border; border-bottom-right-radius: 12px; }
+QFrame#Sidebar[side="right"][maximized="true"] { border-bottom-right-radius: 0px; }
+QFrame#Sidebar[side="top"] { border-bottom: 1px solid $border; border-radius: 0px; }
+QFrame#Sidebar[side="bottom"] { border-top: 1px solid $border; border-radius: 0px; }
 QFrame#Divider { background-color: $border; border: none; min-height: 1px; max-height: 1px; }
 QFrame#VDivider { background-color: $border; border: none; min-width: 1px; max-width: 1px; }
 

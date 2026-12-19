@@ -30,6 +30,7 @@ from core import autostart as autostart_lib
 from core import backup as backup_lib
 from core import diagnostics as diagnostics_lib
 from core.autoclicker import parse_hotkey
+from core.config import PAGE_BINDING_DEFAULTS, PAGE_IDS
 from core.paths import data_dir, logs_dir, resource
 from core.themes import resolve_colors
 from core.updater import releases_page_url
@@ -51,7 +52,11 @@ class SettingsPage(QWidget):
     update_install_requested = Signal()
     backup_imported = Signal()
     autoclicker_hotkey_changed = Signal(str)
+    page_bindings_changed = Signal()
+    scenario_hotkeys_changed = Signal()
     effects_changed = Signal()
+    tile_appearance_changed = Signal()
+    sidebar_changed = Signal()
     notify = Signal(str, str)
 
     def __init__(self, config: Any, parent: QWidget | None = None) -> None:
@@ -100,12 +105,21 @@ class SettingsPage(QWidget):
         self._hotkey_timer.setSingleShot(True)
         self._hotkey_timer.setInterval(450)
         self._hotkey_timer.timeout.connect(self._save_hotkey)
+        self._bind_timer = QTimer(self)
+        self._bind_timer.setSingleShot(True)
+        self._bind_timer.setInterval(450)
+        self._bind_timer.timeout.connect(self._save_bindings)
+        self._page_binding_edits: dict[str, QKeySequenceEdit] = {}
+        self._scenario_binding_edits: dict[str, QKeySequenceEdit] = {}
         self._refreshing = False
 
         self._build_updates_card(content)
         self._build_behavior_card(content)
         self._build_effects_card(content)
+        self._build_tile_card(content)
+        self._build_sidebar_card(content)
         self._build_data_card(content)
+        self._build_bindings_card(content)
         self._build_backup_card(content)
         self._build_diagnostics_card(content)
         self._build_about_card(content)
@@ -374,6 +388,194 @@ class SettingsPage(QWidget):
             self._autostart_switch.set_checked_silent(not checked)
             self.notify.emit(f"Не удалось изменить автозапуск: {message}", "error")
 
+    # ---------- плитки и сайдбар ----------
+    def _build_tile_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Плитки приложений")
+        desc = QLabel(
+            "Оформление карточек на главной: обычные, полупрозрачные или в стиле blur-стекла. "
+            "Прозрачность влияет на фон плиток и применяется сразу.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        style_row = QWidget(card)
+        style_row.setObjectName("Transparent")
+        style_layout = QHBoxLayout(style_row)
+        style_layout.setContentsMargins(0, 0, 0, 0)
+        style_layout.setSpacing(14)
+        style_title = QLabel("Стиль плиток", style_row)
+        style_title.setStyleSheet("font-weight: 600;")
+        style_layout.addWidget(style_title, 1)
+        self._tile_style_combo = QComboBox(style_row)
+        self._tile_style_combo.setMinimumWidth(210)
+        for key, label in (("solid", "Обычные"), ("glass", "Прозрачные"), ("blur", "Blur-стекло")):
+            self._tile_style_combo.addItem(label, key)
+        self._tile_style_combo.currentIndexChanged.connect(self._on_tile_changed)
+        style_layout.addWidget(self._tile_style_combo, 0, Qt.AlignVCenter)
+        layout.addWidget(style_row)
+        opacity_row = QWidget(card)
+        opacity_row.setObjectName("Transparent")
+        opacity_layout = QHBoxLayout(opacity_row)
+        opacity_layout.setContentsMargins(0, 0, 0, 0)
+        opacity_layout.setSpacing(14)
+        opacity_title = QLabel("Прозрачность", opacity_row)
+        opacity_title.setStyleSheet("font-weight: 600;")
+        opacity_layout.addWidget(opacity_title, 1)
+        self._tile_opacity_slider = QSlider(Qt.Horizontal, opacity_row)
+        self._tile_opacity_slider.setRange(20, 100)
+        self._tile_opacity_slider.setSingleStep(5)
+        self._tile_opacity_slider.setMinimumWidth(190)
+        self._tile_opacity_slider.valueChanged.connect(self._on_tile_changed)
+        opacity_layout.addWidget(self._tile_opacity_slider, 0, Qt.AlignVCenter)
+        self._tile_opacity_label = QLabel("100%", opacity_row)
+        self._tile_opacity_label.setObjectName("Small")
+        self._tile_opacity_label.setMinimumWidth(42)
+        self._tile_opacity_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        opacity_layout.addWidget(self._tile_opacity_label)
+        layout.addWidget(opacity_row)
+        self._content_layout.addWidget(card)
+
+    def _on_tile_changed(self, *_: Any) -> None:
+        self._tile_opacity_label.setText(f"{int(self._tile_opacity_slider.value())}%")
+        if self._refreshing:
+            return
+        self.config.update_settings(
+            tile_style=str(self._tile_style_combo.currentData() or "solid"),
+            tile_opacity=int(self._tile_opacity_slider.value()),
+        )
+        self.tile_appearance_changed.emit()
+
+    def _build_sidebar_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Сайдбар")
+        desc = QLabel(
+            "Переместите панель разделов на другую сторону, измените её ширину, "
+            "порядок кнопок и видимость кнопки Discord и подписи версии.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        pos_row = QWidget(card)
+        pos_row.setObjectName("Transparent")
+        pos_layout = QHBoxLayout(pos_row)
+        pos_layout.setContentsMargins(0, 0, 0, 0)
+        pos_layout.setSpacing(14)
+        pos_title = QLabel("Расположение", pos_row)
+        pos_title.setStyleSheet("font-weight: 600;")
+        pos_layout.addWidget(pos_title, 1)
+        self._sidebar_pos_combo = QComboBox(pos_row)
+        self._sidebar_pos_combo.setMinimumWidth(210)
+        for key, label in (("left", "Слева"), ("right", "Справа"), ("top", "Сверху"), ("bottom", "Снизу")):
+            self._sidebar_pos_combo.addItem(label, key)
+        self._sidebar_pos_combo.currentIndexChanged.connect(self._on_sidebar_changed)
+        pos_layout.addWidget(self._sidebar_pos_combo, 0, Qt.AlignVCenter)
+        layout.addWidget(pos_row)
+        width_row = QWidget(card)
+        width_row.setObjectName("Transparent")
+        width_layout = QHBoxLayout(width_row)
+        width_layout.setContentsMargins(0, 0, 0, 0)
+        width_layout.setSpacing(14)
+        width_title = QLabel("Ширина панели", width_row)
+        width_title.setStyleSheet("font-weight: 600;")
+        width_layout.addWidget(width_title, 1)
+        self._sidebar_width_slider = QSlider(Qt.Horizontal, width_row)
+        self._sidebar_width_slider.setRange(180, 320)
+        self._sidebar_width_slider.setSingleStep(4)
+        self._sidebar_width_slider.setMinimumWidth(190)
+        self._sidebar_width_slider.valueChanged.connect(self._on_sidebar_changed)
+        width_layout.addWidget(self._sidebar_width_slider, 0, Qt.AlignVCenter)
+        self._sidebar_width_label = QLabel("224 px", width_row)
+        self._sidebar_width_label.setObjectName("Small")
+        self._sidebar_width_label.setMinimumWidth(54)
+        self._sidebar_width_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        width_layout.addWidget(self._sidebar_width_label)
+        layout.addWidget(width_row)
+        layout.addWidget(hline(card))
+        self._sidebar_discord_switch = ToggleSwitch(card)
+        self._sidebar_discord_switch.toggled.connect(self._on_sidebar_changed)
+        layout.addWidget(self._switch_row(card, "Кнопка Discord", "Показывать кнопку сообщества в сайдбаре.", self._sidebar_discord_switch))
+        self._sidebar_version_switch = ToggleSwitch(card)
+        self._sidebar_version_switch.toggled.connect(self._on_sidebar_changed)
+        layout.addWidget(self._switch_row(card, "Подпись версии", "Показывать версию Slotar внизу сайдбара.", self._sidebar_version_switch))
+        layout.addWidget(hline(card))
+        order_title = QLabel("Порядок разделов", card)
+        order_title.setStyleSheet("font-weight: 600;")
+        layout.addWidget(order_title)
+        self._sidebar_order_host = QWidget(card)
+        self._sidebar_order_host.setObjectName("Transparent")
+        self._sidebar_order_layout = QVBoxLayout(self._sidebar_order_host)
+        self._sidebar_order_layout.setContentsMargins(0, 0, 0, 0)
+        self._sidebar_order_layout.setSpacing(6)
+        layout.addWidget(self._sidebar_order_host)
+        self._sidebar_order: list[str] = list(PAGE_IDS)
+        self._content_layout.addWidget(card)
+
+    def _on_sidebar_changed(self, *_: Any) -> None:
+        self._sidebar_width_label.setText(f"{int(self._sidebar_width_slider.value())} px")
+        pos = str(self._sidebar_pos_combo.currentData() or "left")
+        self._sidebar_width_slider.setEnabled(pos in ("left", "right"))
+        if self._refreshing:
+            return
+        self.config.update_settings(
+            sidebar_position=pos,
+            sidebar_width=int(self._sidebar_width_slider.value()),
+            sidebar_show_discord=bool(self._sidebar_discord_switch.isChecked()),
+            sidebar_show_version=bool(self._sidebar_version_switch.isChecked()),
+            sidebar_order=list(self._sidebar_order),
+        )
+        self.sidebar_changed.emit()
+
+    def _rebuild_sidebar_order_rows(self) -> None:
+        while self._sidebar_order_layout.count():
+            item = self._sidebar_order_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        titles = {
+            "home": "Главная",
+            "scenarios": "Сценарии",
+            "library": "Библиотека",
+            "themes": "Темы",
+            "autoclicker": "Автокликер",
+            "monitoring": "Мониторинг",
+            "settings": "Настройки",
+        }
+        total = len(self._sidebar_order)
+        for index, pid in enumerate(self._sidebar_order):
+            row_widget = QWidget(self._sidebar_order_host)
+            row_widget.setObjectName("Transparent")
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            label = QLabel(titles.get(pid, pid), row_widget)
+            row.addWidget(label, 1)
+            up_btn = QPushButton("↑", row_widget)
+            up_btn.setObjectName("Secondary")
+            up_btn.setFixedWidth(36)
+            up_btn.setEnabled(index > 0)
+            up_btn.clicked.connect(lambda _=False, p=pid: self._move_sidebar_order(p, -1))
+            row.addWidget(up_btn)
+            down_btn = QPushButton("↓", row_widget)
+            down_btn.setObjectName("Secondary")
+            down_btn.setFixedWidth(36)
+            down_btn.setEnabled(index < total - 1)
+            down_btn.clicked.connect(lambda _=False, p=pid: self._move_sidebar_order(p, 1))
+            row.addWidget(down_btn)
+            self._sidebar_order_layout.addWidget(row_widget)
+
+    def _move_sidebar_order(self, pid: str, delta: int) -> None:
+        if pid not in self._sidebar_order:
+            return
+        index = self._sidebar_order.index(pid)
+        target = index + delta
+        if target < 0 or target >= len(self._sidebar_order):
+            return
+        self._sidebar_order[index], self._sidebar_order[target] = self._sidebar_order[target], self._sidebar_order[index]
+        self._rebuild_sidebar_order_rows()
+        self._on_sidebar_changed()
+
     # ---------- оформление и анимации ----------
     def _build_effects_card(self, parent: QWidget) -> None:
         card, layout = self._make_card(parent, "Оформление и анимации")
@@ -508,6 +710,55 @@ class SettingsPage(QWidget):
             self._hotkey_edit.blockSignals(True)
             self._hotkey_edit.setKeySequence(QKeySequence(hotkey) if hotkey else QKeySequence())
             self._hotkey_edit.blockSignals(False)
+            self._bind_timer.stop()
+            bindings = dict(PAGE_BINDING_DEFAULTS)
+            bindings.update(s.get("page_bindings") or {})
+            for pid, edit in self._page_binding_edits.items():
+                text = str(bindings.get(pid) or "")
+                edit.blockSignals(True)
+                edit.setKeySequence(QKeySequence(text) if text else QKeySequence())
+                edit.blockSignals(False)
+            scenario_hotkeys = {str(k): str(v) for k, v in (s.get("scenario_hotkeys") or {}).items()}
+            self._rebuild_scenario_binding_rows(scenario_hotkeys)
+
+            style = str(s.get("tile_style") or "solid")
+            idx = self._tile_style_combo.findData(style)
+            self._tile_style_combo.blockSignals(True)
+            self._tile_style_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self._tile_style_combo.blockSignals(False)
+            try:
+                opacity = max(20, min(100, int(s.get("tile_opacity") or 100)))
+            except (TypeError, ValueError):
+                opacity = 100
+            self._tile_opacity_slider.blockSignals(True)
+            self._tile_opacity_slider.setValue(opacity)
+            self._tile_opacity_slider.blockSignals(False)
+            self._tile_opacity_label.setText(f"{opacity}%")
+
+            pos = str(s.get("sidebar_position") or "left")
+            idx = self._sidebar_pos_combo.findData(pos)
+            self._sidebar_pos_combo.blockSignals(True)
+            self._sidebar_pos_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self._sidebar_pos_combo.blockSignals(False)
+            try:
+                width = max(180, min(320, int(s.get("sidebar_width") or 224)))
+            except (TypeError, ValueError):
+                width = 224
+            self._sidebar_width_slider.blockSignals(True)
+            self._sidebar_width_slider.setValue(width)
+            self._sidebar_width_slider.blockSignals(False)
+            self._sidebar_width_label.setText(f"{width} px")
+            self._sidebar_width_slider.setEnabled(pos in ("left", "right"))
+            self._sidebar_discord_switch.set_checked_silent(bool(s.get("sidebar_show_discord", True)))
+            self._sidebar_version_switch.set_checked_silent(bool(s.get("sidebar_show_version", True)))
+            raw_order = s.get("sidebar_order")
+            order = [str(x) for x in raw_order] if isinstance(raw_order, list) else []
+            order = [pid for pid in order if pid in PAGE_IDS]
+            for pid in PAGE_IDS:
+                if pid not in order:
+                    order.append(pid)
+            self._sidebar_order = order
+            self._rebuild_sidebar_order_rows()
         finally:
             self._refreshing = False
 
@@ -585,6 +836,190 @@ class SettingsPage(QWidget):
         layout.addWidget(hotkey_row)
         self._content_layout.addWidget(card)
 
+    def _build_bindings_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Бинды разделов и сценариев")
+        desc = QLabel(
+            "Переназначьте открытие разделов и запуск сценариев по горячей клавише. "
+            "Пустое поле отключает бинд. Автокликер настраивается выше в этом же разделе.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        page_titles = {
+            "home": "Главная",
+            "scenarios": "Сценарии",
+            "library": "Библиотека",
+            "themes": "Темы",
+            "autoclicker": "Автокликер",
+            "monitoring": "Мониторинг",
+            "settings": "Настройки",
+        }
+        for pid in PAGE_IDS:
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            label = QLabel(page_titles.get(pid, pid), card)
+            label.setStyleSheet("font-weight: 600;")
+            row.addWidget(label, 1)
+            edit = QKeySequenceEdit(card)
+            edit.setMinimumWidth(180)
+            try:
+                edit.setMaximumSequenceLength(1)
+            except Exception:
+                pass
+            edit.keySequenceChanged.connect(self._on_bindings_edited)
+            if hasattr(edit, "editingFinished"):
+                edit.editingFinished.connect(self._save_bindings)
+            row.addWidget(edit, 0, Qt.AlignVCenter)
+            self._page_binding_edits[pid] = edit
+            layout.addLayout(row)
+        layout.addWidget(hline(card))
+        scenarios_title = QLabel("Сценарии", card)
+        scenarios_title.setObjectName("Small")
+        scenarios_title.setStyleSheet("font-weight: 600;")
+        layout.addWidget(scenarios_title)
+        self._scenario_bindings_host = QWidget(card)
+        self._scenario_bindings_host.setObjectName("Transparent")
+        self._scenario_bindings_layout = QVBoxLayout(self._scenario_bindings_host)
+        self._scenario_bindings_layout.setContentsMargins(0, 0, 0, 0)
+        self._scenario_bindings_layout.setSpacing(8)
+        layout.addWidget(self._scenario_bindings_host)
+        hint = QLabel("Бинд сценария работает глобально, даже если окно Slotar свёрнуто в трей.", card)
+        hint.setObjectName("Small")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self._content_layout.addWidget(card)
+
+    def _on_bindings_edited(self, *_: Any) -> None:
+        if self._refreshing:
+            return
+        self._bind_timer.start()
+
+    @staticmethod
+    def _sequence_text(edit: QKeySequenceEdit) -> str:
+        seq = edit.keySequence()
+        return "" if seq.isEmpty() else seq.toString(QKeySequence.PortableText)
+
+    def _save_bindings(self) -> None:
+        if self._refreshing:
+            return
+        self._bind_timer.stop()
+        current = self.config.settings()
+        old_pages = dict(current.get("page_bindings") or {})
+        old_scenarios = dict(current.get("scenario_hotkeys") or {})
+        page_bindings = {pid: self._sequence_text(edit) for pid, edit in self._page_binding_edits.items()}
+        scenario_hotkeys = {sid: self._sequence_text(edit) for sid, edit in self._scenario_binding_edits.items()}
+        auto_hotkey = str(current.get("autoclicker_hotkey") or "").strip()
+
+        global_entries: list[tuple[str, str]] = []
+        if auto_hotkey:
+            global_entries.append(("автокликер", auto_hotkey))
+        for sid, text in scenario_hotkeys.items():
+            if not text:
+                continue
+            try:
+                parse_hotkey(text)
+            except ValueError as exc:
+                scenario = self.config.get_scenario(sid) or {}
+                self.notify.emit(f"Не удалось назначить клавишу сценарию «{scenario.get('name') or sid}»: {exc}", "warning")
+                self._bind_timer.stop()
+                self._refreshing = True
+                try:
+                    edit = self._scenario_binding_edits.get(sid)
+                    if edit is not None:
+                        edit.setKeySequence(QKeySequence(old_scenarios.get(sid) or "") if old_scenarios.get(sid) else QKeySequence())
+                finally:
+                    self._refreshing = False
+                return
+            scenario = self.config.get_scenario(sid) or {}
+            global_entries.append((f"сценарий «{scenario.get('name') or sid}»", text))
+        all_local = [(f"раздел «{pid}»", text) for pid, text in page_bindings.items() if text]
+        seen: dict[str, str] = {}
+        for owner, text in global_entries + all_local:
+            key = text.lower().replace(" ", "")
+            if key in seen:
+                self.notify.emit(f"Сочетание {text} уже используется: {seen[key]} и {owner}", "warning")
+                self._reload_binding_edits()
+                return
+            seen[key] = owner
+
+        updated_pages = page_bindings != old_pages
+        updated_scenarios = scenario_hotkeys != old_scenarios
+        if not updated_pages and not updated_scenarios:
+            return
+        updates: dict[str, Any] = {}
+        if updated_pages:
+            updates["page_bindings"] = page_bindings
+        if updated_scenarios:
+            updates["scenario_hotkeys"] = scenario_hotkeys
+        self.config.update_settings(**updates)
+        if updated_pages:
+            self.page_bindings_changed.emit()
+        if updated_scenarios:
+            self.scenario_hotkeys_changed.emit()
+
+    def _reload_binding_edits(self) -> None:
+        self._refreshing = True
+        try:
+            settings = self.config.settings()
+            bindings = dict(PAGE_BINDING_DEFAULTS)
+            bindings.update(settings.get("page_bindings") or {})
+            for pid, edit in self._page_binding_edits.items():
+                text = str(bindings.get(pid) or "")
+                edit.blockSignals(True)
+                edit.setKeySequence(QKeySequence(text) if text else QKeySequence())
+                edit.blockSignals(False)
+            scenario_hotkeys = dict(settings.get("scenario_hotkeys") or {})
+            for sid, edit in self._scenario_binding_edits.items():
+                text = str(scenario_hotkeys.get(sid) or "")
+                edit.blockSignals(True)
+                edit.setKeySequence(QKeySequence(text) if text else QKeySequence())
+                edit.blockSignals(False)
+        finally:
+            self._refreshing = False
+
+    def _rebuild_scenario_binding_rows(self, scenario_hotkeys: dict[str, str]) -> None:
+        while self._scenario_bindings_layout.count():
+            item = self._scenario_bindings_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._scenario_binding_edits = {}
+        scenarios = list(self.config.scenarios())
+        if not scenarios:
+            empty = QLabel("Сценариев пока нет — создайте сценарий, чтобы назначить ему клавишу.", self._scenario_bindings_host)
+            empty.setObjectName("Small")
+            empty.setWordWrap(True)
+            self._scenario_bindings_layout.addWidget(empty)
+            return
+        for scenario in scenarios:
+            sid = str(scenario.get("id") or "")
+            row_widget = QWidget(self._scenario_bindings_host)
+            row_widget.setObjectName("Transparent")
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(12)
+            label = QLabel(str(scenario.get("name") or "Сценарий"), row_widget)
+            label.setStyleSheet("font-weight: 600;")
+            row.addWidget(label, 1)
+            edit = QKeySequenceEdit(row_widget)
+            edit.setMinimumWidth(180)
+            try:
+                edit.setMaximumSequenceLength(1)
+            except Exception:
+                pass
+            text = str(scenario_hotkeys.get(sid) or "")
+            edit.blockSignals(True)
+            edit.setKeySequence(QKeySequence(text) if text else QKeySequence())
+            edit.blockSignals(False)
+            edit.keySequenceChanged.connect(self._on_bindings_edited)
+            if hasattr(edit, "editingFinished"):
+                edit.editingFinished.connect(self._save_bindings)
+            row.addWidget(edit, 0, Qt.AlignVCenter)
+            self._scenario_binding_edits[sid] = edit
+            self._scenario_bindings_layout.addWidget(row_widget)
+
     def _on_hotkey_sequence_changed(self, *_: Any) -> None:
         if self._refreshing:
             return
@@ -610,6 +1045,25 @@ class SettingsPage(QWidget):
                 finally:
                     self._refreshing = False
                 return
+            normalized = text.lower().replace(" ", "")
+            settings = self.config.settings()
+            used: list[tuple[str, str]] = []
+            for pid, value in (settings.get("page_bindings") or {}).items():
+                if str(value or "").strip():
+                    used.append((f"раздел «{pid}»", str(value)))
+            for sid, value in (settings.get("scenario_hotkeys") or {}).items():
+                if str(value or "").strip():
+                    scenario = self.config.get_scenario(str(sid)) or {}
+                    used.append((f"сценарий «{scenario.get('name') or sid}»", str(value)))
+            for owner, value in used:
+                if value.lower().replace(" ", "") == normalized:
+                    self.notify.emit(f"Сочетание {text} уже используется: {owner}", "warning")
+                    self._refreshing = True
+                    try:
+                        self._hotkey_edit.setKeySequence(QKeySequence(current) if current else QKeySequence())
+                    finally:
+                        self._refreshing = False
+                    return
         self.config.update_settings(autoclicker_hotkey=text)
         self.autoclicker_hotkey_changed.emit(text)
 
