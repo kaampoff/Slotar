@@ -6,6 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -19,13 +20,15 @@ from PySide6.QtWidgets import (
 )
 
 from core.soundpad import AUDIO_EXTENSIONS, make_sound, normalize_sounds
+from ui.widgets import ToggleSwitch
 
 try:
-    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+    from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
 
     _HAS_MULTIMEDIA = True
 except Exception:
     QAudioOutput = None  # type: ignore[assignment]
+    QMediaDevices = None  # type: ignore[assignment]
     QMediaPlayer = None  # type: ignore[assignment]
     _HAS_MULTIMEDIA = False
 
@@ -93,6 +96,9 @@ class SoundpadPage(QWidget):
         self._current_id = ""
         self._player: Any = None
         self._audio_output: Any = None
+        self._mic_player: Any = None
+        self._mic_audio: Any = None
+        self._mic_devices: list[Any] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -155,6 +161,47 @@ class SoundpadPage(QWidget):
         self._volume_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         volume_layout.addWidget(self._volume_label)
         layout.addWidget(volume_card)
+
+        mic_card = QFrame(host)
+        mic_card.setObjectName("CardFlat")
+        mic_card.setProperty("_qss_dynamic", True)
+        mic_layout = QVBoxLayout(mic_card)
+        mic_layout.setContentsMargins(16, 12, 16, 14)
+        mic_layout.setSpacing(8)
+        mic_top = QHBoxLayout()
+        mic_top.setSpacing(12)
+        mic_title = QLabel("Дублировать в микрофон", mic_card)
+        mic_title.setStyleSheet("font-weight: 600;")
+        mic_top.addWidget(mic_title, 1)
+        self._mic_switch = ToggleSwitch(mic_card)
+        self._mic_switch.toggled.connect(self._on_mic_toggled)
+        mic_top.addWidget(self._mic_switch, 0, Qt.AlignVCenter)
+        mic_layout.addLayout(mic_top)
+        mic_hint = QLabel(
+            "Выберите виртуальный кабель (например, CABLE Input). В Discord или игре укажите CABLE Output как микрофон - "
+            "звук из саундпада пойдёт в голосовой чат одновременно с динамиками.",
+            mic_card,
+        )
+        mic_hint.setObjectName("Small")
+        mic_hint.setWordWrap(True)
+        mic_layout.addWidget(mic_hint)
+        mic_row = QHBoxLayout()
+        mic_row.setSpacing(10)
+        mic_device_label = QLabel("Устройство для микрофона", mic_card)
+        mic_device_label.setObjectName("Small")
+        mic_row.addWidget(mic_device_label, 0, Qt.AlignVCenter)
+        self._mic_device_combo = QComboBox(mic_card)
+        self._mic_device_combo.setMinimumWidth(260)
+        self._mic_device_combo.setEnabled(False)
+        mic_row.addWidget(self._mic_device_combo, 1)
+        refresh_btn = QPushButton("Обновить", mic_card)
+        refresh_btn.setObjectName("Ghost")
+        refresh_btn.setCursor(Qt.PointingHandCursor)
+        refresh_btn.clicked.connect(self._reload_mic_devices)
+        mic_row.addWidget(refresh_btn, 0)
+        mic_layout.addLayout(mic_row)
+        layout.addWidget(mic_card)
+        self._reload_mic_devices()
 
         self._grid = QGridLayout()
         self._grid.setHorizontalSpacing(12)
@@ -242,6 +289,43 @@ class SoundpadPage(QWidget):
             self._save()
             self._rebuild_cards()
 
+    def _reload_mic_devices(self) -> None:
+        self._mic_devices = []
+        self._mic_device_combo.clear()
+        if not _HAS_MULTIMEDIA or QMediaDevices is None:
+            self._mic_device_combo.addItem("QtMultimedia недоступен")
+            self._mic_device_combo.setEnabled(False)
+            return
+        try:
+            devices = list(QMediaDevices.audioOutputs())
+        except Exception:
+            devices = []
+        self._mic_devices = devices
+        if not devices:
+            self._mic_device_combo.addItem("Устройства вывода не найдены")
+            self._mic_device_combo.setEnabled(False)
+            return
+        preferred = 0
+        for index, device in enumerate(devices):
+            description = str(device.description() or "Устройство")
+            if bool(getattr(device, "isDefault", lambda: False)()):
+                description += " (по умолчанию)"
+            self._mic_device_combo.addItem(description, device)
+            if "cable input" in description.lower():
+                preferred = index
+        self._mic_device_combo.setCurrentIndex(preferred)
+        self._mic_device_combo.setEnabled(self._mic_switch.isChecked())
+
+    def _on_mic_toggled(self, checked: bool) -> None:
+        if not self._mic_devices:
+            self._reload_mic_devices()
+        self._mic_device_combo.setEnabled(bool(checked) and bool(self._mic_devices))
+        if not checked and self._mic_player is not None:
+            try:
+                self._mic_player.stop()
+            except Exception:
+                pass
+
     def _ensure_player(self) -> bool:
         if not _HAS_MULTIMEDIA:
             return False
@@ -250,6 +334,16 @@ class SoundpadPage(QWidget):
             self._audio_output.setVolume(self._volume_slider.value() / 100.0)
             self._player = QMediaPlayer(self)
             self._player.setAudioOutput(self._audio_output)
+        return True
+
+    def _ensure_mic_player(self) -> bool:
+        if not self._ensure_player():
+            return False
+        if self._mic_player is None:
+            self._mic_audio = QAudioOutput(self)
+            self._mic_audio.setVolume(self._volume_slider.value() / 100.0)
+            self._mic_player = QMediaPlayer(self)
+            self._mic_player.setAudioOutput(self._mic_audio)
         return True
 
     def play_sound(self, sound_id: str) -> None:
@@ -264,20 +358,36 @@ class SoundpadPage(QWidget):
             self.notify.emit("Для воспроизведения звуков нужен модуль QtMultimedia", "warning")
             return
         self._current_id = sound_id
-        self._audio_output.setVolume(self._volume_slider.value() / 100.0)
+        volume = self._volume_slider.value() / 100.0
+        self._audio_output.setVolume(volume)
         self._player.stop()
         self._player.setSource(QUrl.fromLocalFile(str(path)))
         self._player.play()
+        if self._mic_switch.isChecked():
+            if not self._ensure_mic_player():
+                return
+            index = self._mic_device_combo.currentIndex()
+            device = self._mic_devices[index] if 0 <= index < len(self._mic_devices) else None
+            if device is None:
+                self.notify.emit("Не выбрано устройство для дублирования в микрофон", "warning")
+                return
+            self._mic_audio.setDevice(device)
+            self._mic_audio.setVolume(volume)
+            self._mic_player.stop()
+            self._mic_player.setSource(QUrl.fromLocalFile(str(path)))
+            self._mic_player.play()
 
     def stop_all(self) -> None:
-        if self._player is not None:
-            try:
-                self._player.stop()
-            except Exception:
-                pass
+        for player in (self._player, self._mic_player):
+            if player is not None:
+                try:
+                    player.stop()
+                except Exception:
+                    pass
         self._current_id = ""
 
     def _on_volume_changed(self, value: int) -> None:
         self._volume_label.setText(f"{int(value)}%")
-        if self._audio_output is not None:
-            self._audio_output.setVolume(int(value) / 100.0)
+        for output in (self._audio_output, self._mic_audio):
+            if output is not None:
+                output.setVolume(int(value) / 100.0)

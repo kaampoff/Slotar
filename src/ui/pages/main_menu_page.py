@@ -321,13 +321,13 @@ class MainMenuPage(QWidget):
         outer.addLayout(header)
 
         columns = QHBoxLayout()
-        columns.setSpacing(20)
+        columns.setSpacing(30)
         outer.addLayout(columns, 1)
 
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(16)
+        grid.setHorizontalSpacing(26)
+        grid.setVerticalSpacing(26)
         columns.addLayout(grid, 1)
 
         cards = [
@@ -348,7 +348,7 @@ class MainMenuPage(QWidget):
             self._cards.append(card)
 
         side = QVBoxLayout()
-        side.setSpacing(12)
+        side.setSpacing(16)
         columns.addLayout(side, 0)
         side_host = QWidget(host)
         side_host.setObjectName("Transparent")
@@ -356,7 +356,7 @@ class MainMenuPage(QWidget):
         side_host.setMaximumWidth(310)
         side_col = QVBoxLayout(side_host)
         side_col.setContentsMargins(0, 0, 0, 0)
-        side_col.setSpacing(12)
+        side_col.setSpacing(16)
         side.addWidget(side_host)
 
         preset_panel = QFrame(side_host)

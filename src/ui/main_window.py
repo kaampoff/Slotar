@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QSizeGrip,
     QStackedWidget,
     QSystemTrayIcon,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -50,7 +51,6 @@ from ui.dialogs import AppEditorDialog, ScenarioEditorDialog
 from ui.effects import AnimatedBackground, EffectsOverlay
 from ui.pages.applications_page import ApplicationsPage, HubPage
 from ui.pages.autoclicker_page import AutoclickerPage
-from ui.pages.catalog_page import CatalogPage
 from ui.pages.customization_page import CustomizationPage
 from ui.pages.home_page import HomePage
 from ui.pages.library_page import LibraryPage, guess_category
@@ -60,6 +60,7 @@ from ui.pages.scenarios_page import ScenariosPage
 from ui.pages.settings_page import SettingsPage
 from ui.pages.soundpad_page import SoundpadPage
 from ui.quick_settings import QuickSettingsOverlay
+from ui.section_picker import SectionPickerOverlay
 from ui.tab_bar import BrowserTabBar
 from ui.theme_manager import apply_theme_to_app, apply_theme_tree, init_fonts, repolish
 from ui.title_bar import AppTitleBar
@@ -251,17 +252,16 @@ class MainWindow(QMainWindow):
         self._content_layout.addWidget(self._stack, 1)
         body_layout.addWidget(self._content_host)
 
-        self.home_page = HomePage(self.config)
+        self.home_page = HomePage(self.config, title="ХАБ")
         self.autoclicker_page = AutoclickerPage(self.config)
         self.soundpad_page = SoundpadPage(self.config)
-        self.applications_page = ApplicationsPage(self.home_page, self.autoclicker_page, self.soundpad_page)
+        self.applications_page = ApplicationsPage(self.autoclicker_page, self.soundpad_page)
         self.scenarios_page = ScenariosPage(self.config)
         self.monitoring_page = MonitoringPage(self.config)
         self.customization_page = CustomizationPage(self.config, self.theme["id"])
         self.themes_page = self.customization_page.themes_page
-        self.catalog_page = CatalogPage(self.config)
         self.library_page = LibraryPage(self.config, autoload=False)
-        self.hub_page = HubPage(self.catalog_page, self.library_page)
+        self.hub_page = HubPage(self.home_page, self.library_page)
         self.settings_page = SettingsPage(self.config)
         self.main_menu_page = MainMenuPage(self.config)
         self._pages = [
@@ -293,6 +293,9 @@ class MainWindow(QMainWindow):
         self._quick_overlay = QuickSettingsOverlay(self.config, self.theme["id"], self._root)
         self._quick_overlay.setGeometry(self._root.rect())
         self._quick_overlay.raise_()
+        self._section_picker = SectionPickerOverlay(self._root)
+        self._section_picker.setGeometry(self._root.rect())
+        self._section_picker.raise_()
 
     def _wire_signals(self) -> None:
         self._titlebar.minimize_requested.connect(self.showMinimized)
@@ -305,10 +308,11 @@ class MainWindow(QMainWindow):
         self._quick_overlay.theme_selected.connect(self._apply_theme_by_id)
         self._quick_overlay.settings_changed.connect(self._on_quick_settings_changed)
         self._quick_overlay.open_settings_requested.connect(self._open_settings)
+        self._section_picker.section_chosen.connect(self._on_section_picker_chosen)
 
         self._tab_bar.tab_selected.connect(self._select_tab)
         self._tab_bar.tab_closed.connect(self._close_tab)
-        self._tab_bar.add_requested.connect(self._show_add_tab_menu)
+        self._tab_bar.add_requested.connect(self._open_section_picker)
 
         self.main_menu_page.navigate_requested.connect(self._on_landing_navigate)
         self.main_menu_page.run_scenario_requested.connect(self._run_scenario)
@@ -338,9 +342,6 @@ class MainWindow(QMainWindow):
 
         self.library_page.add_requested.connect(self._on_library_add)
         self.library_page.manual_add_requested.connect(self._on_add_app)
-
-        self.catalog_page.search_requested.connect(self._on_catalog_search)
-        self.catalog_page.notify.connect(self.show_toast)
 
         self.customization_page.apply_requested.connect(self._apply_theme_by_id)
         self.customization_page.notify.connect(self.show_toast)
@@ -480,7 +481,7 @@ class MainWindow(QMainWindow):
             self.customization_page.refresh_from_config()
             self.customization_page.set_active_theme(self.theme["id"])
         elif page is self.hub_page:
-            self.hub_page._on_tab_changed(self.hub_page.stack.currentIndex())
+            self.hub_page.show_home()
         elif page is self.main_menu_page:
             self._refresh_main_menu()
 
@@ -491,12 +492,12 @@ class MainWindow(QMainWindow):
         key = str(key or "applications")
         if key == "applications":
             self._open_page_by_key("applications")
-            self.applications_page.show_apps()
+            self.applications_page.show_menu()
         elif key == "presets":
             self._open_page_by_key("presets")
         elif key == "hub":
             self._open_page_by_key("hub")
-            self.hub_page.show_catalog()
+            self.hub_page.show_home()
         else:
             self._open_page_by_key(key)
 
@@ -537,10 +538,21 @@ class MainWindow(QMainWindow):
         self._open_page_by_key("settings")
 
     def _open_quick_settings(self) -> None:
+        self._section_picker.hide()
         if self._quick_overlay.isVisible():
             self._quick_overlay.close_overlay()
             return
         self._quick_overlay.open_overlay(self.theme["id"])
+
+    def _open_section_picker(self) -> None:
+        self._quick_overlay.hide()
+        if self._section_picker.isVisible():
+            self._section_picker.close_overlay()
+            return
+        self._section_picker.open_overlay(self.theme)
+
+    def _on_section_picker_chosen(self, key: str) -> None:
+        self._on_landing_navigate(key)
 
     def _on_quick_settings_changed(self) -> None:
         self._apply_effects_settings()
@@ -553,15 +565,9 @@ class MainWindow(QMainWindow):
         self.library_page.ensure_loaded()
         self.library_page.on_library_changed()
 
-    def _on_catalog_search(self, query: str) -> None:
-        self._open_page_by_key("hub")
-        self.hub_page.show_library()
-        self.library_page.ensure_loaded()
-        self.library_page.search_for(query)
-
     def _focus_home_search(self) -> None:
-        self._open_page_by_key("applications")
-        self.applications_page.show_apps()
+        self._open_page_by_key("hub")
+        self.hub_page.show_home()
         self.home_page.focus_search()
 
     def _focus_library_search(self) -> None:
@@ -573,10 +579,13 @@ class MainWindow(QMainWindow):
         self.update_manager.check(manual=True)
 
     def _on_escape(self) -> None:
+        if self._section_picker.isVisible():
+            self._section_picker.close_overlay()
+            return
         if self._quick_overlay.isVisible():
             self._quick_overlay.close_overlay()
             return
-        if self._stack.currentWidget() is self.applications_page and self.applications_page.stack.currentWidget() is self.home_page:
+        if self._stack.currentWidget() is self.hub_page and self.hub_page.stack.currentWidget() is self.home_page:
             self.home_page.reset_filter()
 
     # ======================================================================
@@ -801,6 +810,8 @@ class MainWindow(QMainWindow):
         apply_theme_tree(self._root, self.theme)
         self.themes_page.set_active_theme(self.theme["id"])
         self.main_menu_page.apply_theme(self.theme)
+        if hasattr(self, "_section_picker"):
+            self._section_picker.apply_theme(self.theme)
         repolish(self._tab_bar)
         self._position_overlays()
         if hasattr(self, "_bg_effects"):
@@ -950,8 +961,8 @@ class MainWindow(QMainWindow):
         data.pop("id", None)
         app = self.config.add_app(data)
         self._refresh_views()
-        self._open_page_by_key("applications")
-        self.applications_page.show_apps()
+        self._open_page_by_key("hub")
+        self.hub_page.show_home()
         self.show_toast(f"«{app['name']}» добавлен в приложения", "success")
 
     def _on_library_add(self, entry: dict[str, Any]) -> None:
@@ -1644,11 +1655,13 @@ class MainWindow(QMainWindow):
             self._quick_overlay.setGeometry(rect)
             if self._quick_overlay.isVisible():
                 self._quick_overlay.raise_()
+        if hasattr(self, "_section_picker"):
+            self._section_picker.setGeometry(rect)
+            if self._section_picker.isVisible():
+                self._section_picker.raise_()
 
     def _frameless_hit_test(self, message: int) -> int:
         """Вычисляет зону изменения размера безрамного окна по сообщению WM_NCHITTEST."""
-        if self.isMaximized():
-            return 0
         import ctypes.wintypes as wintypes
 
         msg = wintypes.MSG.from_address(int(message))
@@ -1657,27 +1670,41 @@ class MainWindow(QMainWindow):
         gx = int(ctypes.c_short(msg.lParam & 0xFFFF).value)
         gy = int(ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value)
         pos = self.mapFromGlobal(QPoint(gx, gy))
-        border = 6
-        left = pos.x() < border
-        right = pos.x() > self.width() - border
-        top = pos.y() < border
-        bottom = pos.y() > self.height() - border
-        if left and top:
-            return 13  # HTTOPLEFT
-        if right and top:
-            return 14  # HTTOPRIGHT
-        if left and bottom:
-            return 16  # HTBOTTOMLEFT
-        if right and bottom:
-            return 17  # HTBOTTOMRIGHT
-        if left:
-            return 10  # HTLEFT
-        if right:
-            return 11  # HTRIGHT
-        if top:
-            return 12  # HTTOP
-        if bottom:
-            return 15  # HTBOTTOM
+        if not self.isMaximized():
+            border = 6
+            left = pos.x() < border
+            right = pos.x() > self.width() - border
+            top = pos.y() < border
+            bottom = pos.y() > self.height() - border
+            if left and top:
+                return 13  # HTTOPLEFT
+            if right and top:
+                return 14  # HTTOPRIGHT
+            if left and bottom:
+                return 16  # HTBOTTOMLEFT
+            if right and bottom:
+                return 17  # HTBOTTOMRIGHT
+            if left:
+                return 10  # HTLEFT
+            if right:
+                return 11  # HTRIGHT
+            if top:
+                return 12  # HTTOP
+            if bottom:
+                return 15  # HTBOTTOM
+        titlebar = getattr(self, "_titlebar", None)
+        if titlebar is not None:
+            tb_origin = titlebar.mapTo(self, QPoint(0, 0))
+            tb_rect = QRect(tb_origin, titlebar.size())
+            if tb_rect.contains(pos):
+                for button in titlebar.findChildren(QPushButton) + titlebar.findChildren(QToolButton):
+                    if not button.isVisible():
+                        continue
+                    btn_origin = button.mapTo(self, QPoint(0, 0))
+                    btn_rect = QRect(btn_origin, button.size())
+                    if btn_rect.contains(pos):
+                        return 0
+                return 2  # HTCAPTION: перетаскивание и двойной клик для разворачивания
         return 0
 
     def nativeEvent(self, eventType, message):  # noqa: N802

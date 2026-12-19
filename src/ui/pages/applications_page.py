@@ -1,115 +1,198 @@
-"""Разделы «Приложения» и «ХАБ»: самостоятельные страницы с собственными вкладками."""
+"""Разделы «Приложения» (крупные карточки инструментов) и «ХАБ» (приложения пользователя)."""
 from __future__ import annotations
 
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ui.pages.main_menu_page import SectionCard
 
 
-class _TabbedSection(QWidget):
-    def __init__(self, parent: QWidget | None, titles: list[str]) -> None:
+class ApplicationsPage(QWidget):
+    """Меню инструментов раздела «Приложения»: Автокликер и Саундпад."""
+
+    def __init__(
+        self,
+        autoclicker_page: QWidget,
+        soundpad_page: QWidget,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("Page")
+        self.autoclicker_page = autoclicker_page
+        self.soundpad_page = soundpad_page
+        self._theme: dict[str, Any] = {}
+        self._cards: list[SectionCard] = []
+
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        bar = QWidget(self)
-        bar.setObjectName("Transparent")
-        bar_layout = QHBoxLayout(bar)
-        bar_layout.setContentsMargins(26, 14, 26, 0)
-        bar_layout.setSpacing(8)
-        self._group = QButtonGroup(self)
-        self._group.setExclusive(True)
-        self._tabs: list[QPushButton] = []
-        for index, title in enumerate(titles):
-            btn = QPushButton(title, bar)
-            btn.setObjectName("Chip")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.clicked.connect(lambda _=False, i=index: self.show_tab(i))
-            self._group.addButton(btn)
-            self._tabs.append(btn)
-            bar_layout.addWidget(btn)
-        bar_layout.addStretch(1)
-        root.addWidget(bar)
+
+        self._back_bar = QWidget(self)
+        self._back_bar.setObjectName("Transparent")
+        back_layout = QHBoxLayout(self._back_bar)
+        back_layout.setContentsMargins(26, 14, 26, 0)
+        back_layout.setSpacing(8)
+        back_btn = QPushButton("← Приложения", self._back_bar)
+        back_btn.setObjectName("Ghost")
+        back_btn.setCursor(Qt.PointingHandCursor)
+        back_btn.clicked.connect(self.show_menu)
+        back_layout.addWidget(back_btn)
+        back_layout.addStretch(1)
+        self._back_bar.setVisible(False)
+        root.addWidget(self._back_bar)
+
         self.stack = QStackedWidget(self)
         self.stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
         root.addWidget(self.stack, 1)
-        if self._tabs:
-            self._tabs[0].setChecked(True)
 
-    def show_tab(self, index: int) -> None:
-        index = max(0, min(self.stack.count() - 1, int(index)))
-        self.stack.setCurrentIndex(index)
-        for i, btn in enumerate(self._tabs):
-            btn.setChecked(i == index)
-        self._on_tab_changed(index)
+        self._menu_page = self._build_menu()
+        self.stack.addWidget(self._menu_page)
+        self.stack.addWidget(autoclicker_page)
+        self.stack.addWidget(soundpad_page)
+        self.stack.setCurrentIndex(0)
 
-    def _on_tab_changed(self, index: int) -> None:
-        pass
+    def _build_menu(self) -> QWidget:
+        page = QWidget(self)
+        page.setObjectName("Page")
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(page)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        root.addWidget(scroll)
+
+        host = QWidget()
+        host.setObjectName("PageBody")
+        scroll.setWidget(host)
+        host_row = QHBoxLayout(host)
+        host_row.setContentsMargins(40, 28, 40, 28)
+        host_row.setSpacing(0)
+
+        content = QWidget(host)
+        content.setObjectName("Transparent")
+        content.setMaximumWidth(860)
+        content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        host_row.addWidget(content, 1, Qt.AlignHCenter)
+
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(22)
+        title = QLabel("Приложения", content)
+        title.setObjectName("H1")
+        layout.addWidget(title)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(28)
+        grid.setVerticalSpacing(28)
+        cards = [
+            ("autoclicker", "Автокликер", "clock", "accent_2"),
+            ("soundpad", "Саундпад", "headphone", "accent"),
+        ]
+        for index, (key, card_title, icon_name, accent_key) in enumerate(cards):
+            card = SectionCard(key, card_title, icon_name, accent_key, content)
+            card.setMinimumSize(240, 280)
+            card.clicked.connect(self._on_card_clicked)
+            grid.addWidget(card, 0, index)
+            grid.setColumnStretch(index, 1)
+            self._cards.append(card)
+        layout.addLayout(grid)
+        layout.addStretch(1)
+        return page
+
+    def _on_card_clicked(self, key: str) -> None:
+        if key == "autoclicker":
+            self.show_autoclicker()
+        elif key == "soundpad":
+            self.show_soundpad()
+
+    def show_menu(self) -> None:
+        self._back_bar.setVisible(False)
+        self.stack.setCurrentIndex(0)
+
+    def show_apps(self) -> None:
+        self.show_menu()
+
+    def show_autoclicker(self) -> None:
+        self._back_bar.setVisible(True)
+        self.stack.setCurrentIndex(1)
+
+    def show_soundpad(self) -> None:
+        self._back_bar.setVisible(True)
+        self.stack.setCurrentIndex(2)
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
-        self._theme = theme
+        self._theme = dict(theme or {})
+        for card in self._cards:
+            card.apply_theme(self._theme)
 
 
-class ApplicationsPage(_TabbedSection):
+class HubPage(QWidget):
+    """ХАБ: плитки приложений, которые пользователь сам добавил, и библиотека."""
+
     def __init__(
         self,
         home_page: QWidget,
-        autoclicker_page: QWidget,
-        soundpad_page: QWidget | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
-        titles = ["Приложения", "Автокликер"]
-        if soundpad_page is not None:
-            titles.append("Саундпад")
-        super().__init__(parent, titles)
-        self.home_page = home_page
-        self.autoclicker_page = autoclicker_page
-        self.soundpad_page = soundpad_page
-        self.stack.addWidget(home_page)
-        self.stack.addWidget(autoclicker_page)
-        if soundpad_page is not None:
-            self.stack.addWidget(soundpad_page)
-
-    def show_apps(self) -> None:
-        self.show_tab(0)
-
-    def show_autoclicker(self) -> None:
-        self.show_tab(1)
-
-    def show_soundpad(self) -> None:
-        self.show_tab(2)
-
-
-class HubPage(_TabbedSection):
-    def __init__(
-        self,
-        catalog_page: QWidget,
         library_page: QWidget,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__(parent, ["Каталог", "Библиотека"])
-        self.catalog_page = catalog_page
+        super().__init__(parent)
+        self.setObjectName("Page")
+        self.home_page = home_page
         self.library_page = library_page
-        self.stack.addWidget(catalog_page)
-        self.stack.addWidget(library_page)
 
-    def _on_tab_changed(self, index: int) -> None:
-        target = self.catalog_page if index == 0 else self.library_page
-        ensure = getattr(target, "ensure_loaded", None)
-        if callable(ensure):
-            ensure()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self._back_bar = QWidget(self)
+        self._back_bar.setObjectName("Transparent")
+        back_layout = QHBoxLayout(self._back_bar)
+        back_layout.setContentsMargins(26, 14, 26, 0)
+        back_layout.setSpacing(8)
+        back_btn = QPushButton("← ХАБ", self._back_bar)
+        back_btn.setObjectName("Ghost")
+        back_btn.setCursor(Qt.PointingHandCursor)
+        back_btn.clicked.connect(self.show_home)
+        back_layout.addWidget(back_btn)
+        back_layout.addStretch(1)
+        self._back_bar.setVisible(False)
+        root.addWidget(self._back_bar)
+
+        self.stack = QStackedWidget(self)
+        self.stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
+        root.addWidget(self.stack, 1)
+        self.stack.addWidget(home_page)
+        self.stack.addWidget(library_page)
+        self.stack.setCurrentIndex(0)
+
+    def show_home(self) -> None:
+        self._back_bar.setVisible(False)
+        self.stack.setCurrentIndex(0)
 
     def show_catalog(self) -> None:
-        self.show_tab(0)
-        ensure = getattr(self.catalog_page, "ensure_loaded", None)
-        if callable(ensure):
-            ensure()
+        self.show_home()
 
     def show_library(self) -> None:
-        self.show_tab(1)
+        self._back_bar.setVisible(True)
+        self.stack.setCurrentIndex(1)
         ensure = getattr(self.library_page, "ensure_loaded", None)
         if callable(ensure):
             ensure()
+
+    def apply_theme(self, theme: dict[str, Any]) -> None:
+        self._theme = dict(theme or {})

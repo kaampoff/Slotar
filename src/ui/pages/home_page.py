@@ -45,7 +45,7 @@ class HomePage(QWidget):
     update_install_requested = Signal()
     update_dismiss_requested = Signal()
 
-    def __init__(self, config: Any, parent: QWidget | None = None) -> None:
+    def __init__(self, config: Any, parent: QWidget | None = None, title: str = "Приложения") -> None:
         super().__init__(parent)
         self.setObjectName("Page")
         self.config = config
@@ -92,7 +92,7 @@ class HomePage(QWidget):
         # Заголовок и действия.
         header = QHBoxLayout()
         header.setSpacing(10)
-        self._title = QLabel("Приложения", self._body)
+        self._title = QLabel(title, self._body)
         self._title.setObjectName("H1")
         header.addWidget(self._title)
         header.addStretch(1)
@@ -102,6 +102,11 @@ class HomePage(QWidget):
         self._stop_all_btn.clicked.connect(self.stop_all_requested.emit)
         self._stop_all_btn.setVisible(False)
         header.addWidget(self._stop_all_btn)
+        self._library_btn = QPushButton("Библиотека", self._body)
+        self._library_btn.setObjectName("Secondary")
+        self._library_btn.setCursor(Qt.PointingHandCursor)
+        self._library_btn.clicked.connect(self.open_library_requested.emit)
+        header.addWidget(self._library_btn)
         self._add_btn = QPushButton("Добавить приложение", self._body)
         self._add_btn.setObjectName("Primary")
         self._add_btn.setCursor(Qt.PointingHandCursor)
@@ -185,8 +190,8 @@ class HomePage(QWidget):
         self._tiles_host.installEventFilter(self)
         self._grid = QGridLayout(self._tiles_host)
         self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(14)
-        self._grid.setVerticalSpacing(14)
+        self._grid.setHorizontalSpacing(20)
+        self._grid.setVerticalSpacing(20)
         layout.addWidget(self._tiles_host)
 
         # Пустое состояние: одна строка и одна кнопка.
