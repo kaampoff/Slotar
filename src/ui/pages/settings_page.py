@@ -86,16 +86,11 @@ class SettingsPage(QWidget):
 
         content = QWidget(host)
         content.setObjectName("Transparent")
-        content.setMaximumWidth(920)
         content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._content_layout = QVBoxLayout(content)
         self._content_layout.setContentsMargins(0, 0, 0, 0)
         self._content_layout.setSpacing(14)
-        center = QHBoxLayout()
-        center.addStretch(1)
-        center.addWidget(content, 100)
-        center.addStretch(1)
-        host_layout.addLayout(center)
+        host_layout.addWidget(content)
 
         title = QLabel("Настройки", content)
         title.setObjectName("H1")
@@ -221,7 +216,7 @@ class SettingsPage(QWidget):
             self._switch_row(
                 card,
                 "Проверять обновления при запуске",
-                "Показывать плашку обновления в приложениях.",
+                "Показывать уведомление об обновлении на главном экране.",
                 self._auto_update_switch,
             )
         )
@@ -723,10 +718,10 @@ class SettingsPage(QWidget):
 
         layout.addWidget(hline(card))
         shortcuts = [
-            ("Ctrl + 1…6", "Разделы"),
+            ("Ctrl + 1…7", "Разделы"),
             ("Ctrl + N", "Новое приложение"),
             ("Ctrl + F", "Поиск в приложениях"),
-            ("Ctrl + K", "Поиск в библиотеке"),
+            ("Ctrl + K", "Поиск в ХАБе"),
             ("F5", "Проверить обновления"),
             ("Esc", "Сбросить фильтр"),
         ]
@@ -789,6 +784,7 @@ class SettingsPage(QWidget):
         page_titles = {
             "main": "Главная",
             "applications": "Приложения",
+            "presets": "Пресеты",
             "monitoring": "Мониторинг",
             "customization": "Кастомизация",
             "hub": "ХАБ",

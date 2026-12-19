@@ -1,10 +1,10 @@
-"""Обёртка раздела «Приложения»: плитки приложений и автокликер на соседних вкладках."""
+"""Разделы «Приложения» и «ХАБ»: самостоятельные страницы с собственными вкладками."""
 from __future__ import annotations
 
 from typing import Any
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
 
 class _TabbedSection(QWidget):
@@ -54,12 +54,24 @@ class _TabbedSection(QWidget):
 
 
 class ApplicationsPage(_TabbedSection):
-    def __init__(self, home_page: QWidget, autoclicker_page: QWidget, parent: QWidget | None = None) -> None:
-        super().__init__(parent, ["Приложения", "Автокликер"])
+    def __init__(
+        self,
+        home_page: QWidget,
+        autoclicker_page: QWidget,
+        soundpad_page: QWidget | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        titles = ["Приложения", "Автокликер"]
+        if soundpad_page is not None:
+            titles.append("Саундпад")
+        super().__init__(parent, titles)
         self.home_page = home_page
         self.autoclicker_page = autoclicker_page
+        self.soundpad_page = soundpad_page
         self.stack.addWidget(home_page)
         self.stack.addWidget(autoclicker_page)
+        if soundpad_page is not None:
+            self.stack.addWidget(soundpad_page)
 
     def show_apps(self) -> None:
         self.show_tab(0)
@@ -67,49 +79,37 @@ class ApplicationsPage(_TabbedSection):
     def show_autoclicker(self) -> None:
         self.show_tab(1)
 
+    def show_soundpad(self) -> None:
+        self.show_tab(2)
+
 
 class HubPage(_TabbedSection):
     def __init__(
         self,
-        scenarios_page: QWidget,
+        catalog_page: QWidget,
         library_page: QWidget,
-        catalog_page: QWidget | None = None,
         parent: QWidget | None = None,
     ) -> None:
-        titles = ["Сценарии", "Библиотека"]
-        if catalog_page is not None:
-            titles.append("Новинки")
-        super().__init__(parent, titles)
-        self.scenarios_page = scenarios_page
-        self.library_page = library_page
+        super().__init__(parent, ["Каталог", "Библиотека"])
         self.catalog_page = catalog_page
-        self.stack.addWidget(scenarios_page)
+        self.library_page = library_page
+        self.stack.addWidget(catalog_page)
         self.stack.addWidget(library_page)
-        if catalog_page is not None:
-            self.stack.addWidget(catalog_page)
 
     def _on_tab_changed(self, index: int) -> None:
-        if index == 1:
-            ensure = getattr(self.library_page, "ensure_loaded", None)
-            if callable(ensure):
-                ensure()
-        elif index == 2 and self.catalog_page is not None:
-            ensure = getattr(self.catalog_page, "ensure_loaded", None)
-            if callable(ensure):
-                ensure()
+        target = self.catalog_page if index == 0 else self.library_page
+        ensure = getattr(target, "ensure_loaded", None)
+        if callable(ensure):
+            ensure()
 
-    def show_scenarios(self) -> None:
+    def show_catalog(self) -> None:
         self.show_tab(0)
+        ensure = getattr(self.catalog_page, "ensure_loaded", None)
+        if callable(ensure):
+            ensure()
 
     def show_library(self) -> None:
         self.show_tab(1)
         ensure = getattr(self.library_page, "ensure_loaded", None)
         if callable(ensure):
             ensure()
-
-    def show_catalog(self) -> None:
-        self.show_tab(2)
-        if self.catalog_page is not None:
-            ensure = getattr(self.catalog_page, "ensure_loaded", None)
-            if callable(ensure):
-                ensure()

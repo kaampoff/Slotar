@@ -345,8 +345,9 @@ class AutoclickerAndEffectsTests(unittest.TestCase):
             self.assertEqual(s["tile_style"], "solid")
             self.assertEqual(s["tile_opacity"], 100)
             self.assertEqual(s["sidebar_position"], "left")
-            self.assertEqual(len(s["page_bindings"]), 6)
-            self.assertEqual(s["page_bindings"]["monitoring"], "Ctrl+3")
+            self.assertEqual(len(s["page_bindings"]), 7)
+            self.assertEqual(s["page_bindings"]["monitoring"], "Ctrl+4")
+            self.assertEqual(s["soundpad"], [])
         finally:
             try:
                 store.path.unlink()
@@ -557,6 +558,25 @@ class ScenarioExecutionTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(result["launched"], [])
         self.assertEqual(result["executed"], 1)
+
+
+class SoundpadTests(unittest.TestCase):
+    def test_normalize_soundpad(self):
+        from core.soundpad import normalize_sounds
+
+        items = normalize_sounds(
+            [
+                {"id": "a", "name": "Первый", "path": r"C:\sounds\a.wav"},
+                {"id": "a", "name": "Дубль", "path": r"C:\sounds\b.wav"},
+                {"name": "", "path": r"C:\sounds\chimes.wav"},
+                {"path": ""},
+                "bad",
+            ]
+        )
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["name"], "Первый")
+        self.assertEqual(items[1]["name"], "chimes")
+        self.assertTrue(items[1]["id"].startswith("sound-"))
 
 
 class CatalogTests(unittest.TestCase):

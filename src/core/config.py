@@ -17,14 +17,15 @@ from core.paths import config_file, data_dir, ensure_dirs
 APP_CATEGORIES = ["Игры", "Работа", "Общение", "Браузеры", "Медиа", "Утилиты", "Другое"]
 CLOSE_MODES = ("soft", "force")
 SCENARIO_ACTIONS = ("launch", "close")
-PAGE_IDS = ["main", "applications", "monitoring", "customization", "hub", "settings"]
+PAGE_IDS = ["main", "applications", "presets", "monitoring", "customization", "hub", "settings"]
 PAGE_BINDING_DEFAULTS = {
     "main": "Ctrl+1",
     "applications": "Ctrl+2",
-    "monitoring": "Ctrl+3",
-    "customization": "Ctrl+4",
-    "hub": "Ctrl+5",
-    "settings": "Ctrl+6",
+    "presets": "Ctrl+3",
+    "monitoring": "Ctrl+4",
+    "customization": "Ctrl+5",
+    "hub": "Ctrl+6",
+    "settings": "Ctrl+7",
 }
 SIDEBAR_POSITIONS = ("left", "right", "top", "bottom")
 TILE_STYLES = ("solid", "glass", "blur")
@@ -49,6 +50,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "autoclicker": {"interval": 100, "button": "left", "mode": "cursor", "point": None},
     "page_bindings": dict(PAGE_BINDING_DEFAULTS),
     "scenario_hotkeys": {},
+    "soundpad": [],
     "tile_style": "solid",
     "tile_opacity": 100,
     "sidebar_position": "left",

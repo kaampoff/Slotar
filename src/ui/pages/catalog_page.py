@@ -43,8 +43,6 @@ class CatalogCard(QFrame):
         name = QLabel(str(item.get("name") or "Приложение"), self)
         name.setStyleSheet("font-size: 15px; font-weight: 700;")
         title_row.addWidget(name)
-        if catalog_core.is_new_item(item):
-            title_row.addWidget(Pill("Новинка", "accent", self))
         category = str(item.get("category") or "Приложения")
         title_row.addWidget(Pill(category, "info", self))
         title_row.addStretch(1)
@@ -124,7 +122,6 @@ class CatalogPage(QWidget):
 
         content = QWidget(host)
         content.setObjectName("Transparent")
-        content.setMaximumWidth(1040)
         self._content_layout = QVBoxLayout(content)
         self._content_layout.setContentsMargins(0, 0, 0, 0)
         self._content_layout.setSpacing(12)
@@ -134,11 +131,11 @@ class CatalogPage(QWidget):
         header.setSpacing(12)
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
-        title = QLabel("Витрина новинок", content)
+        title = QLabel("ХАБ", content)
         title.setObjectName("H1")
         subtitle = QLabel(
-            "Новые приложения и полезные программы ХАБа Slotar. Каталог обновляется из репозитория - "
-            "новинки появляются здесь без обновления программы.",
+            "Приложения для вашего пульта: выбирайте программы, добавляйте в Slotar и запускайте в один клик. "
+            "Каталог обновляется из репозитория автоматически.",
             content,
         )
         subtitle.setObjectName("Small")
@@ -196,7 +193,7 @@ class CatalogPage(QWidget):
                 widget.deleteLater()
         self._filter_buttons.clear()
         categories = sorted({str(i.get("category") or "Приложения") for i in self._catalog.get("items") or []})
-        labels = ["Все", "Новинки", *categories]
+        labels = ["Все", *categories]
         if self._filter not in labels:
             self._filter = "Все"
         for label in labels:
@@ -231,9 +228,7 @@ class CatalogPage(QWidget):
         self._clear_layout(self._list_box)
         self._cards.clear()
         items = list(self._catalog.get("items") or [])
-        if self._filter == "Новинки":
-            items = [item for item in items if catalog_core.is_new_item(item)]
-        elif self._filter != "Все":
+        if self._filter != "Все":
             items = [item for item in items if str(item.get("category") or "Приложения") == self._filter]
         for item in items:
             card = CatalogCard(item, self)
@@ -270,6 +265,6 @@ class CatalogPage(QWidget):
         if ok and isinstance(catalog, dict) and catalog.get("items"):
             self._render(catalog)
             if manual:
-                self.notify.emit("Каталог новинок обновлён", "success")
+                self.notify.emit("Каталог ХАБа обновлён", "success")
         elif manual:
             self.notify.emit(f"Не удалось обновить каталог: {error or 'нет соединения'}", "warning")

@@ -1,15 +1,28 @@
-"""Стартовый экран Slotar: крупные карточки-разделы в стиле тёмного ХАБа."""
+"""Стартовый экран Slotar: карточки разделов, пресеты, частые приложения и версия."""
 from __future__ import annotations
 
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
+from core.icons import app_pixmap
 from core.themes import resolve_colors
+from core.version import __version__
 from ui.icons import glyph_pixmap
 from ui.theme_manager import init_fonts
+from ui.widgets import Pill
 
 
 def _mix(first: QColor, second: QColor, amount: float) -> QColor:
@@ -43,11 +56,11 @@ class SectionCard(QWidget):
         self.setObjectName("SectionCard")
         self.setAttribute(Qt.WA_Hover, True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumSize(210, 230)
+        self.setMinimumSize(190, 210)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(330, 320)
+        return QSize(300, 300)
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         self._theme = dict(theme or {})
@@ -111,7 +124,7 @@ class SectionCard(QWidget):
         glow.setColorAt(1.0, glow_outer)
         painter.fillPath(path, glow)
 
-        radius = min(44.0, width * 0.16)
+        radius = min(42.0, width * 0.17)
         circle = QRectF(center.x() - radius, center.y() - radius, radius * 2.0, radius * 2.0)
         circle_fill = QColor(accent)
         circle_fill.setAlpha(44 if self._hovered else 34)
@@ -131,8 +144,8 @@ class SectionCard(QWidget):
             QRectF(0.0, 0.0, float(pixmap.width()), float(pixmap.height())),
         )
 
-        arrow_center = QPointF(width - 29.0, 29.0)
-        arrow_radius = 13.0
+        arrow_center = QPointF(width - 27.0, 27.0)
+        arrow_radius = 12.0
         arrow_fill = QColor(panel_alt)
         arrow_border = QColor(accent if self._hovered else border)
         arrow_border.setAlpha(150 if self._hovered else 255)
@@ -140,9 +153,9 @@ class SectionCard(QWidget):
         painter.setPen(QPen(arrow_border, 1.0))
         painter.drawEllipse(arrow_center, arrow_radius, arrow_radius)
         arrow_color = accent.name() if self._hovered else muted.name()
-        arrow_pixmap = glyph_pixmap("chevron_right", arrow_color, 12, dpr=2.0)
+        arrow_pixmap = glyph_pixmap("chevron_right", arrow_color, 11, dpr=2.0)
         painter.drawPixmap(
-            QRectF(arrow_center.x() - 6.0, arrow_center.y() - 6.0, 12.0, 12.0),
+            QRectF(arrow_center.x() - 5.5, arrow_center.y() - 5.5, 11.0, 11.0),
             arrow_pixmap,
             QRectF(0.0, 0.0, float(arrow_pixmap.width()), float(arrow_pixmap.height())),
         )
@@ -157,12 +170,76 @@ class SectionCard(QWidget):
         fonts = init_fonts()
         font = QFont(fonts.get("display") or fonts.get("text") or "Segoe UI")
         font.setBold(True)
-        font.setPixelSize(20 if width >= 285.0 else 17)
+        font.setPixelSize(19 if width >= 260.0 else 16)
         painter.setFont(font)
         painter.setPen(text)
-        title_rect = QRectF(16.0, height - 58.0, width - 32.0, 34.0)
+        title_rect = QRectF(14.0, height - 52.0, width - 28.0, 32.0)
         painter.drawText(title_rect, int(Qt.AlignHCenter | Qt.AlignVCenter), self._title)
         painter.end()
+
+
+class ScenarioMiniCard(QFrame):
+    run_requested = Signal(str)
+    stop_requested = Signal(str)
+
+    def __init__(self, scenario: dict[str, Any], state: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("CardFlat")
+        self.setProperty("_qss_dynamic", True)
+        self.scenario_id = str(scenario.get("id") or "")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 8, 8, 8)
+        layout.setSpacing(8)
+        name = QLabel(str(scenario.get("name") or "Пресет"), self)
+        name.setStyleSheet("font-weight: 600;")
+        name.setWordWrap(True)
+        layout.addWidget(name, 1)
+        running = state in ("running", "stopping", "active")
+        btn = QPushButton("Остановить" if state == "active" else ("Выполняется…" if running else "Запустить"), self)
+        btn.setObjectName("Danger" if state == "active" else ("Secondary" if running else "Primary"))
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setEnabled(state not in ("running", "stopping"))
+        if state == "active":
+            btn.clicked.connect(lambda: self.stop_requested.emit(self.scenario_id))
+        elif not running:
+            btn.clicked.connect(lambda: self.run_requested.emit(self.scenario_id))
+        layout.addWidget(btn, 0, Qt.AlignVCenter)
+
+
+class PopularAppRow(QFrame):
+    clicked = Signal(str)
+
+    def __init__(self, app: dict[str, Any], launches: int, running: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.app_id = str(app.get("id") or "")
+        self.setObjectName("LibraryRow")
+        self.setProperty("_qss_dynamic", True)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(42)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(9, 4, 9, 4)
+        layout.setSpacing(9)
+        icon = QLabel(self)
+        icon.setFixedSize(24, 24)
+        icon.setAlignment(Qt.AlignCenter)
+        icon.setPixmap(app_pixmap(str(app.get("path") or ""), str(app.get("name") or "?"), 22))
+        layout.addWidget(icon)
+        name = QLabel(str(app.get("name") or "Приложение"), self)
+        name.setStyleSheet("font-weight: 600;")
+        layout.addWidget(name, 1)
+        if launches:
+            count = QLabel(str(launches), self)
+            count.setObjectName("Small")
+            layout.addWidget(count)
+        layout.addWidget(Pill("Вкл" if running else "Выкл", "on" if running else "off", self))
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.app_id)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class MainMenuPage(QWidget):
@@ -170,6 +247,8 @@ class MainMenuPage(QWidget):
     run_scenario_requested = Signal(str)
     stop_scenario_requested = Signal(str)
     toggle_app_requested = Signal(str)
+    update_install_requested = Signal()
+    update_dismiss_requested = Signal()
 
     def __init__(self, config: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -177,6 +256,8 @@ class MainMenuPage(QWidget):
         self.config = config
         self._theme: dict[str, Any] = {}
         self._cards: list[SectionCard] = []
+        self._scenario_signature: tuple[Any, ...] | None = None
+        self._popular_signature: tuple[Any, ...] | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -189,55 +270,218 @@ class MainMenuPage(QWidget):
         host = QWidget()
         host.setObjectName("PageBody")
         scroll.setWidget(host)
-        host_layout = QHBoxLayout(host)
-        host_layout.setContentsMargins(44, 24, 44, 24)
-        host_layout.setSpacing(0)
+        host_row = QHBoxLayout(host)
+        host_row.setContentsMargins(28, 18, 28, 14)
+        host_row.setSpacing(0)
+        content = QWidget(host)
+        content.setObjectName("Transparent")
+        content.setMaximumWidth(1360)
+        content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        host_row.addWidget(content, 1, Qt.AlignHCenter)
+        outer = QVBoxLayout(content)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(12)
 
-        container = QWidget(host)
-        container.setObjectName("Transparent")
-        container.setMaximumWidth(1060)
-        container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        host_layout.addWidget(container, 1, Qt.AlignHCenter)
-
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(20)
+        # Плашка обновления на главном экране.
+        self._update_banner = QFrame(host)
+        self._update_banner.setObjectName("UpdateBanner")
+        self._update_banner.setVisible(False)
+        ub = QHBoxLayout(self._update_banner)
+        ub.setContentsMargins(16, 12, 12, 12)
+        ub.setSpacing(12)
+        ub_text = QVBoxLayout()
+        ub_text.setSpacing(1)
+        self._update_title = QLabel("", self._update_banner)
+        self._update_title.setStyleSheet("font-weight: 700; font-size: 14px;")
+        self._update_notes = QLabel("", self._update_banner)
+        self._update_notes.setObjectName("Muted")
+        ub_text.addWidget(self._update_title)
+        ub_text.addWidget(self._update_notes)
+        ub.addLayout(ub_text, 1)
+        install_btn = QPushButton("Обновить", self._update_banner)
+        install_btn.setObjectName("Primary")
+        install_btn.setCursor(Qt.PointingHandCursor)
+        install_btn.clicked.connect(self.update_install_requested.emit)
+        later_btn = QPushButton("Позже", self._update_banner)
+        later_btn.setObjectName("Ghost")
+        later_btn.setCursor(Qt.PointingHandCursor)
+        later_btn.clicked.connect(self.update_dismiss_requested.emit)
+        ub.addWidget(install_btn)
+        ub.addWidget(later_btn)
+        outer.addWidget(self._update_banner)
 
         header = QVBoxLayout()
-        header.setSpacing(4)
-        title = QLabel("Выбери раздел", container)
-        title.setStyleSheet("font-size: 27px; font-weight: 800;")
-        subtitle = QLabel("Запускай приложения, открывай пресеты и заходи в нужные разделы", container)
+        header.setSpacing(3)
+        title = QLabel("Выбери раздел", host)
+        title.setStyleSheet("font-size: 26px; font-weight: 800;")
+        subtitle = QLabel("Запускай приложения, открывай пресеты и заходи в нужные разделы", host)
         subtitle.setObjectName("Small")
         header.addWidget(title)
         header.addWidget(subtitle)
-        layout.addLayout(header)
+        outer.addLayout(header)
+
+        columns = QHBoxLayout()
+        columns.setSpacing(20)
+        outer.addLayout(columns, 1)
 
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(20)
-        grid.setVerticalSpacing(20)
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(16)
+        columns.addLayout(grid, 1)
 
         cards = [
             ("applications", "Приложения", "apps", "accent"),
             ("presets", "Пресеты", "bolt", "accent_2"),
-            ("new", "Новинки", "star", "warning"),
+            ("hub", "ХАБ", "library", "warning"),
             ("monitoring", "Мониторинг", "cpu", "success"),
             ("customization", "Кастомизация", "palette", "danger"),
             ("settings", "Настройки", "settings", "muted"),
         ]
         for index, (key, card_title, icon_name, accent_key) in enumerate(cards):
-            card = SectionCard(key, card_title, icon_name, accent_key, container)
+            card = SectionCard(key, card_title, icon_name, accent_key, host)
             card.clicked.connect(self.navigate_requested.emit)
             grid.addWidget(card, index // 3, index % 3)
             grid.setColumnStretch(index % 3, 1)
             if index % 3 == 0:
                 grid.setRowStretch(index // 3, 1)
             self._cards.append(card)
-        layout.addLayout(grid, 1)
 
-    def refresh(self, *args: Any, **kwargs: Any) -> None:
-        pass
+        side = QVBoxLayout()
+        side.setSpacing(12)
+        columns.addLayout(side, 0)
+        side_host = QWidget(host)
+        side_host.setObjectName("Transparent")
+        side_host.setMinimumWidth(286)
+        side_host.setMaximumWidth(310)
+        side_col = QVBoxLayout(side_host)
+        side_col.setContentsMargins(0, 0, 0, 0)
+        side_col.setSpacing(12)
+        side.addWidget(side_host)
+
+        preset_panel = QFrame(side_host)
+        preset_panel.setObjectName("Card")
+        preset_layout = QVBoxLayout(preset_panel)
+        preset_layout.setContentsMargins(14, 12, 14, 14)
+        preset_layout.setSpacing(8)
+        preset_title = QLabel("Готовые пресеты", preset_panel)
+        preset_title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        preset_layout.addWidget(preset_title)
+        self._scenarios_box = QVBoxLayout()
+        self._scenarios_box.setSpacing(7)
+        preset_layout.addLayout(self._scenarios_box)
+        self._scenarios_empty = QLabel("Пресетов пока нет - создайте их в разделе «Пресеты»", preset_panel)
+        self._scenarios_empty.setObjectName("Small")
+        self._scenarios_empty.setWordWrap(True)
+        preset_layout.addWidget(self._scenarios_empty)
+        side_col.addWidget(preset_panel)
+
+        popular_panel = QFrame(side_host)
+        popular_panel.setObjectName("Card")
+        popular_layout = QVBoxLayout(popular_panel)
+        popular_layout.setContentsMargins(14, 12, 14, 14)
+        popular_layout.setSpacing(8)
+        popular_title = QLabel("Частые приложения", popular_panel)
+        popular_title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        popular_layout.addWidget(popular_title)
+        self._popular_box = QVBoxLayout()
+        self._popular_box.setSpacing(6)
+        popular_layout.addLayout(self._popular_box)
+        self._popular_empty = QLabel("Пока нет приложений - добавьте их в разделе «Приложения»", popular_panel)
+        self._popular_empty.setObjectName("Small")
+        self._popular_empty.setWordWrap(True)
+        popular_layout.addWidget(self._popular_empty)
+        side_col.addWidget(popular_panel)
+        side_col.addStretch(1)
+
+        footer = QHBoxLayout()
+        self._version_label = QLabel(f"Version {__version__}", host)
+        self._version_label.setObjectName("Caption")
+        footer.addWidget(self._version_label)
+        footer.addStretch(1)
+        outer.addLayout(footer)
+
+    def show_update(self, info: dict[str, Any]) -> None:
+        version = str(info.get("version") or "")
+        self._update_title.setText(f"Доступно обновление Slotar {version}".strip())
+        notes = str(info.get("notes") or "").strip()
+        first_line = ""
+        for line in notes.splitlines():
+            clean = line.strip().lstrip("#").strip()
+            if clean and "sha256" not in clean.lower():
+                first_line = clean[:140]
+                break
+        self._update_notes.setText(first_line)
+        self._update_notes.setVisible(bool(first_line))
+        self._update_banner.setVisible(True)
+
+    def hide_update(self) -> None:
+        self._update_banner.setVisible(False)
+
+    def _clear_layout(self, layout: QVBoxLayout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def refresh(
+        self,
+        scenarios: list[dict[str, Any]],
+        scenario_states: dict[str, str],
+        apps: list[dict[str, Any]],
+        app_launches: dict[str, Any],
+        app_states: dict[str, dict[str, Any]],
+    ) -> None:
+        scen_sig = tuple(
+            (
+                str(s.get("id") or ""),
+                str(s.get("name") or ""),
+                scenario_states.get(str(s.get("id") or ""), "idle"),
+            )
+            for s in scenarios[:4]
+        )
+        if scen_sig != self._scenario_signature:
+            self._scenario_signature = scen_sig
+            self._clear_layout(self._scenarios_box)
+            for scenario in scenarios[:4]:
+                sid = str(scenario.get("id") or "")
+                card = ScenarioMiniCard(scenario, scenario_states.get(sid, "idle"), self)
+                card.run_requested.connect(self.run_scenario_requested.emit)
+                card.stop_requested.connect(self.stop_scenario_requested.emit)
+                self._scenarios_box.addWidget(card)
+            self._scenarios_empty.setVisible(not scenarios)
+
+        ranked: list[tuple[int, int, dict[str, Any]]] = []
+        for index, app in enumerate(apps):
+            aid = str(app.get("id") or "")
+            try:
+                count = int(app_launches.get(aid) or 0)
+            except (TypeError, ValueError):
+                count = 0
+            ranked.append((count, index, app))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        top = ranked[:5]
+        pop_sig = tuple(
+            (
+                str(app.get("id") or ""),
+                str(app.get("name") or ""),
+                count,
+                bool((app_states.get(str(app.get("id") or "")) or {}).get("running")),
+            )
+            for count, _, app in top
+        )
+        if pop_sig != self._popular_signature:
+            self._popular_signature = pop_sig
+            self._clear_layout(self._popular_box)
+            for count, _, app in top:
+                aid = str(app.get("id") or "")
+                running = bool((app_states.get(aid) or {}).get("running"))
+                row = PopularAppRow(app, count, running, self)
+                row.clicked.connect(self.toggle_app_requested.emit)
+                self._popular_box.addWidget(row)
+            self._popular_empty.setVisible(not top)
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         self._theme = dict(theme or {})

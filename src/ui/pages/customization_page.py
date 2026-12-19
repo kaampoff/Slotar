@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QStackedWidget,
     QVBoxLayout,
@@ -134,18 +135,13 @@ class CustomizationPage(QWidget):
         outer.setAlignment(Qt.AlignTop)
         content = QWidget(host)
         content.setObjectName("Transparent")
-        content.setMaximumWidth(980)
+        content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._content_layout = QVBoxLayout(content)
         self._content_layout.setContentsMargins(0, 0, 0, 0)
         self._content_layout.setSpacing(14)
-        center = QHBoxLayout()
-        center.addStretch(1)
-        center.addWidget(content, 100)
-        center.addStretch(1)
-        outer.addLayout(center)
+        outer.addWidget(content)
         self._build_effects_card(content)
         self._build_tile_card(content)
-        self._build_sidebar_card(content)
         self._content_layout.addStretch(1)
         return page
 
@@ -252,66 +248,6 @@ class CustomizationPage(QWidget):
         layout.addWidget(opacity_row)
         self._content_layout.addWidget(card)
 
-    def _build_sidebar_card(self, parent: QWidget) -> None:
-        card, layout = self._make_card(parent, "Сайдбар")
-        desc = QLabel("Положение, ширина, порядок кнопок, видимость Discord и подписи версии.", card)
-        desc.setObjectName("Small")
-        desc.setWordWrap(True)
-        layout.addWidget(desc)
-        pos_row = QWidget(card)
-        pos_row.setObjectName("Transparent")
-        pos_layout = QHBoxLayout(pos_row)
-        pos_layout.setContentsMargins(0, 0, 0, 0)
-        pos_layout.setSpacing(14)
-        title = QLabel("Расположение", pos_row)
-        title.setStyleSheet("font-weight: 600;")
-        pos_layout.addWidget(title, 1)
-        self._sidebar_pos_combo = QComboBox(pos_row)
-        self._sidebar_pos_combo.setMinimumWidth(210)
-        for key, label in (("left", "Слева"), ("right", "Справа"), ("top", "Сверху"), ("bottom", "Снизу")):
-            self._sidebar_pos_combo.addItem(label, key)
-        self._sidebar_pos_combo.currentIndexChanged.connect(self._on_sidebar_changed)
-        pos_layout.addWidget(self._sidebar_pos_combo, 0, Qt.AlignVCenter)
-        layout.addWidget(pos_row)
-        width_row = QWidget(card)
-        width_row.setObjectName("Transparent")
-        width_layout = QHBoxLayout(width_row)
-        width_layout.setContentsMargins(0, 0, 0, 0)
-        width_layout.setSpacing(14)
-        title = QLabel("Ширина панели", width_row)
-        title.setStyleSheet("font-weight: 600;")
-        width_layout.addWidget(title, 1)
-        self._sidebar_width_slider = QSlider(Qt.Horizontal, width_row)
-        self._sidebar_width_slider.setRange(180, 320)
-        self._sidebar_width_slider.setSingleStep(4)
-        self._sidebar_width_slider.setMinimumWidth(190)
-        self._sidebar_width_slider.valueChanged.connect(self._on_sidebar_changed)
-        width_layout.addWidget(self._sidebar_width_slider, 0, Qt.AlignVCenter)
-        self._sidebar_width_label = QLabel("224 px", width_row)
-        self._sidebar_width_label.setObjectName("Small")
-        self._sidebar_width_label.setMinimumWidth(54)
-        self._sidebar_width_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        width_layout.addWidget(self._sidebar_width_label)
-        layout.addWidget(width_row)
-        layout.addWidget(hline(card))
-        self._sidebar_discord_switch = ToggleSwitch(card)
-        self._sidebar_discord_switch.toggled.connect(self._on_sidebar_changed)
-        layout.addWidget(self._switch_row(card, "Кнопка Discord", "Показывать кнопку сообщества в сайдбаре.", self._sidebar_discord_switch))
-        self._sidebar_version_switch = ToggleSwitch(card)
-        self._sidebar_version_switch.toggled.connect(self._on_sidebar_changed)
-        layout.addWidget(self._switch_row(card, "Подпись версии", "Показывать версию Slotar внизу сайдбара.", self._sidebar_version_switch))
-        layout.addWidget(hline(card))
-        order_title = QLabel("Порядок разделов", card)
-        order_title.setStyleSheet("font-weight: 600;")
-        layout.addWidget(order_title)
-        self._sidebar_order_host = QWidget(card)
-        self._sidebar_order_host.setObjectName("Transparent")
-        self._sidebar_order_layout = QVBoxLayout(self._sidebar_order_host)
-        self._sidebar_order_layout.setContentsMargins(0, 0, 0, 0)
-        self._sidebar_order_layout.setSpacing(6)
-        layout.addWidget(self._sidebar_order_host)
-        self._content_layout.addWidget(card)
-
     # ---------- обработчики ----------
     def _on_effects_changed(self, *_: Any) -> None:
         if self._refreshing:
@@ -336,70 +272,6 @@ class CustomizationPage(QWidget):
             tile_opacity=int(self._tile_opacity_slider.value()),
         )
         self.tile_appearance_changed.emit()
-
-    def _on_sidebar_changed(self, *_: Any) -> None:
-        self._sidebar_width_label.setText(f"{int(self._sidebar_width_slider.value())} px")
-        pos = str(self._sidebar_pos_combo.currentData() or "left")
-        self._sidebar_width_slider.setEnabled(pos in ("left", "right"))
-        if self._refreshing:
-            return
-        self.config.update_settings(
-            sidebar_position=pos,
-            sidebar_width=int(self._sidebar_width_slider.value()),
-            sidebar_show_discord=bool(self._sidebar_discord_switch.isChecked()),
-            sidebar_show_version=bool(self._sidebar_version_switch.isChecked()),
-            sidebar_order=list(self._sidebar_order),
-        )
-        self.sidebar_changed.emit()
-
-    def _rebuild_sidebar_order_rows(self) -> None:
-        while self._sidebar_order_layout.count():
-            item = self._sidebar_order_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-        titles = {
-            "main": "Главная",
-            "applications": "Приложения",
-            "monitoring": "Мониторинг",
-            "customization": "Кастомизация",
-            "hub": "ХАБ",
-            "settings": "Настройки",
-        }
-        total = len(self._sidebar_order)
-        for index, pid in enumerate(self._sidebar_order):
-            row_widget = QWidget(self._sidebar_order_host)
-            row_widget.setObjectName("Transparent")
-            row = QHBoxLayout(row_widget)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(6)
-            label = QLabel(titles.get(pid, pid), row_widget)
-            row.addWidget(label, 1)
-            up_btn = QPushButton("↑", row_widget)
-            up_btn.setObjectName("Secondary")
-            up_btn.setFixedWidth(36)
-            up_btn.setEnabled(index > 0)
-            up_btn.clicked.connect(lambda _=False, p=pid: self._move_sidebar_order(p, -1))
-            row.addWidget(up_btn)
-            down_btn = QPushButton("↓", row_widget)
-            down_btn.setObjectName("Secondary")
-            down_btn.setFixedWidth(36)
-            down_btn.setEnabled(index < total - 1)
-            down_btn.clicked.connect(lambda _=False, p=pid: self._move_sidebar_order(p, 1))
-            row.addWidget(down_btn)
-            self._sidebar_order_layout.addWidget(row_widget)
-
-    def _move_sidebar_order(self, pid: str, delta: int) -> None:
-        if pid not in self._sidebar_order:
-            return
-        index = self._sidebar_order.index(pid)
-        target = index + delta
-        if target < 0 or target >= len(self._sidebar_order):
-            return
-        self._sidebar_order[index], self._sidebar_order[target] = self._sidebar_order[target], self._sidebar_order[index]
-        self._rebuild_sidebar_order_rows()
-        self._on_sidebar_changed()
 
     # ---------- обновление из конфига ----------
     def refresh_from_config(self) -> None:
@@ -437,29 +309,6 @@ class CustomizationPage(QWidget):
             self._tile_opacity_slider.setValue(opacity)
             self._tile_opacity_slider.blockSignals(False)
             self._tile_opacity_label.setText(f"{opacity}%")
-
-            pos = str(s.get("sidebar_position") or "left")
-            idx = self._sidebar_pos_combo.findData(pos)
-            self._sidebar_pos_combo.blockSignals(True)
-            self._sidebar_pos_combo.setCurrentIndex(idx if idx >= 0 else 0)
-            self._sidebar_pos_combo.blockSignals(False)
-            try:
-                width = max(180, min(320, int(s.get("sidebar_width") or 224)))
-            except (TypeError, ValueError):
-                width = 224
-            self._sidebar_width_slider.blockSignals(True)
-            self._sidebar_width_slider.setValue(width)
-            self._sidebar_width_slider.blockSignals(False)
-            self._sidebar_width_label.setText(f"{width} px")
-            self._sidebar_width_slider.setEnabled(pos in ("left", "right"))
-            self._sidebar_discord_switch.set_checked_silent(bool(s.get("sidebar_show_discord", True)))
-            self._sidebar_version_switch.set_checked_silent(bool(s.get("sidebar_show_version", True)))
-            raw_order = s.get("sidebar_order")
-            order = [str(x) for x in raw_order] if isinstance(raw_order, list) else []
-            if set(order) != set(PAGE_IDS) or len(order) != len(PAGE_IDS):
-                order = list(PAGE_IDS)
-            self._sidebar_order = order
-            self._rebuild_sidebar_order_rows()
         finally:
             self._refreshing = False
 

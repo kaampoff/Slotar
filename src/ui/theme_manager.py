@@ -109,6 +109,9 @@ QLabel#Badge[tone="info"] { background-color: $panel_alt; color: $text_muted; bo
 
 QFrame#Card { background-color: $panel; border: 1px solid $border; border-radius: $radius; }
 QFrame#CardFlat { background-color: $panel_alt; border: 1px solid $border; border-radius: $radius_sm; }
+QFrame#QuickSettingsPanel { background-color: $panel_alt; border: 1px solid $border_strong; border-radius: 16px; }
+QFrame#SoundCard { background-color: $panel; border: 1px solid $border; border-radius: $radius_sm; }
+QFrame#SoundCard:hover { border-color: $border_strong; background-color: $panel_hover; }
 QFrame#StatCard { background-color: $panel; border: 1px solid $border; border-radius: $radius_sm; }
 QFrame#UpdateBanner { background-color: $panel; border: 1px solid $accent_a48; border-radius: $radius_sm; }
 QFrame#EmptyState { background-color: $panel; border: 1px solid $border; border-radius: $radius_sm; }

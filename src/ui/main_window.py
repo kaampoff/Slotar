@@ -58,6 +58,8 @@ from ui.pages.main_menu_page import MainMenuPage
 from ui.pages.monitoring_page import MonitoringPage
 from ui.pages.scenarios_page import ScenariosPage
 from ui.pages.settings_page import SettingsPage
+from ui.pages.soundpad_page import SoundpadPage
+from ui.quick_settings import QuickSettingsOverlay
 from ui.tab_bar import BrowserTabBar
 from ui.theme_manager import apply_theme_to_app, apply_theme_tree, init_fonts, repolish
 from ui.title_bar import AppTitleBar
@@ -170,6 +172,7 @@ class MainWindow(QMainWindow):
         self._page_titles = {
             "main": "Главная",
             "applications": "Приложения",
+            "presets": "Пресеты",
             "monitoring": "Мониторинг",
             "customization": "Кастомизация",
             "hub": "ХАБ",
@@ -196,7 +199,6 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
 
         self._apply_theme(self.theme, persist=False)
-        self._apply_sidebar_settings()
         self._apply_tile_appearance()
         self._apply_effects_settings()
         self._apply_scenario_hotkeys()
@@ -231,26 +233,10 @@ class MainWindow(QMainWindow):
 
         body = QWidget(self._root)
         body.setObjectName("Transparent")
-        self._body_grid = QGridLayout(body)
-        self._body_grid.setContentsMargins(0, 0, 0, 0)
-        self._body_grid.setSpacing(0)
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
         root_layout.addWidget(body, 1)
-
-        # ---------- Боковая панель (положение и порядок кнопок настраиваются) ----------
-        self._sidebar = QFrame(body)
-        self._sidebar.setObjectName("Sidebar")
-        self._sidebar.setProperty("_qss_dynamic", True)
-        self._sidebar.setProperty("side", "left")
-        self._sidebar.setAttribute(Qt.WA_StyledBackground, True)
-        self._sidebar.setFixedWidth(224)
-        self._side_layout = QBoxLayout(QBoxLayout.TopToBottom, self._sidebar)
-        self._side_layout.setContentsMargins(14, 16, 14, 14)
-        self._side_layout.setSpacing(6)
-
-        self._nav_caption = QLabel("Разделы", self._sidebar)
-        self._nav_caption.setObjectName("Caption")
-        self._side_layout.addWidget(self._nav_caption)
-        self._side_layout.addSpacing(2)
 
         self._content_host = QWidget(body)
         self._content_host.setObjectName("Transparent")
@@ -263,22 +249,25 @@ class MainWindow(QMainWindow):
         self._stack = QStackedWidget(self._content_host)
         self._stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
         self._content_layout.addWidget(self._stack, 1)
+        body_layout.addWidget(self._content_host)
 
         self.home_page = HomePage(self.config)
-        self.scenarios_page = ScenariosPage(self.config)
-        self.library_page = LibraryPage(self.config, autoload=False)
         self.autoclicker_page = AutoclickerPage(self.config)
+        self.soundpad_page = SoundpadPage(self.config)
+        self.applications_page = ApplicationsPage(self.home_page, self.autoclicker_page, self.soundpad_page)
+        self.scenarios_page = ScenariosPage(self.config)
         self.monitoring_page = MonitoringPage(self.config)
+        self.customization_page = CustomizationPage(self.config, self.theme["id"])
+        self.themes_page = self.customization_page.themes_page
+        self.catalog_page = CatalogPage(self.config)
+        self.library_page = LibraryPage(self.config, autoload=False)
+        self.hub_page = HubPage(self.catalog_page, self.library_page)
         self.settings_page = SettingsPage(self.config)
         self.main_menu_page = MainMenuPage(self.config)
-        self.applications_page = ApplicationsPage(self.home_page, self.autoclicker_page)
-        self.customization_page = CustomizationPage(self.config, self.theme["id"])
-        self.catalog_page = CatalogPage(self.config)
-        self.themes_page = self.customization_page.themes_page
-        self.hub_page = HubPage(self.scenarios_page, self.library_page, self.catalog_page)
         self._pages = [
             self.main_menu_page,
             self.applications_page,
+            self.scenarios_page,
             self.monitoring_page,
             self.customization_page,
             self.hub_page,
@@ -287,46 +276,8 @@ class MainWindow(QMainWindow):
         for page in self._pages:
             self._stack.addWidget(page)
 
-        self._nav_host = QWidget(self._sidebar)
-        self._nav_host.setObjectName("Transparent")
-        self._nav_layout = QBoxLayout(QBoxLayout.TopToBottom, self._nav_host)
-        self._nav_layout.setContentsMargins(0, 0, 0, 0)
-        self._nav_layout.setSpacing(6)
-        self._side_layout.addWidget(self._nav_host)
-
-        self._nav_buttons: list[NavButton] = []
-        self._nav_map: dict[str, NavButton] = {}
-        nav_defs = [
-            ("main", "Главная", "Ctrl+1", "home"),
-            ("applications", "Приложения", "Ctrl+2", "apps"),
-            ("monitoring", "Мониторинг", "Ctrl+3", "cpu"),
-            ("customization", "Кастомизация", "Ctrl+4", "palette"),
-            ("hub", "ХАБ", "Ctrl+5", "bolt"),
-            ("settings", "Настройки", "Ctrl+6", "settings"),
-        ]
-        for index, (key, text, hint, icon_name) in enumerate(nav_defs):
-            btn = NavButton(icon_name, text, hint, self._nav_host)
-            btn.clicked.connect(lambda _=False, i=index: self.go_to(i))
-            self._nav_layout.addWidget(btn)
-            self._nav_buttons.append(btn)
-            self._nav_map[key] = btn
-        self._nav_buttons[0].setChecked(True)
         self._tab_bar.set_tabs(list(self._open_tabs), self._active_tab_key, self._page_titles)
         self._tab_bar.setVisible(False)
-        self._sidebar.setVisible(False)
-        self._side_layout.addStretch(1)
-
-        self._discord_btn = QPushButton("Discord", self._sidebar)
-        self._discord_btn.setObjectName("Secondary")
-        self._discord_btn.setCursor(Qt.PointingHandCursor)
-        self._discord_btn.setToolTip(DISCORD_URL)
-        self._discord_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(DISCORD_URL)))
-        self._side_layout.addWidget(self._discord_btn)
-        self._side_footer = QLabel(f"Slotar v{__version__}", self._sidebar)
-        self._side_footer.setObjectName("FieldHint")
-        self._side_footer.setAlignment(Qt.AlignCenter)
-        self._side_layout.addWidget(self._side_footer)
-
         self._body = body
 
         # ---------- Тосты и ручка изменения размера ----------
@@ -339,14 +290,21 @@ class MainWindow(QMainWindow):
         self._overlay_effects = EffectsOverlay(self._root)
         self._overlay_effects.setGeometry(self._root.rect())
         self._overlay_effects.raise_()
+        self._quick_overlay = QuickSettingsOverlay(self.config, self.theme["id"], self._root)
+        self._quick_overlay.setGeometry(self._root.rect())
+        self._quick_overlay.raise_()
 
     def _wire_signals(self) -> None:
         self._titlebar.minimize_requested.connect(self.showMinimized)
         self._titlebar.maximize_requested.connect(self._toggle_maximize)
         self._titlebar.close_requested.connect(self.close)
-        self._titlebar.settings_clicked.connect(self._open_settings)
+        self._titlebar.settings_clicked.connect(self._open_quick_settings)
         self._titlebar.update_clicked.connect(self._open_settings)
         self._titlebar.home_requested.connect(self._on_home_requested)
+
+        self._quick_overlay.theme_selected.connect(self._apply_theme_by_id)
+        self._quick_overlay.settings_changed.connect(self._on_quick_settings_changed)
+        self._quick_overlay.open_settings_requested.connect(self._open_settings)
 
         self._tab_bar.tab_selected.connect(self._select_tab)
         self._tab_bar.tab_closed.connect(self._close_tab)
@@ -356,6 +314,8 @@ class MainWindow(QMainWindow):
         self.main_menu_page.run_scenario_requested.connect(self._run_scenario)
         self.main_menu_page.stop_scenario_requested.connect(self._stop_scenario)
         self.main_menu_page.toggle_app_requested.connect(self._on_toggle_app)
+        self.main_menu_page.update_install_requested.connect(self._on_update_install)
+        self.main_menu_page.update_dismiss_requested.connect(self._on_update_dismiss)
 
         self.home_page.add_app_requested.connect(self._on_add_app)
         self.home_page.open_library_requested.connect(self._on_open_library)
@@ -386,7 +346,6 @@ class MainWindow(QMainWindow):
         self.customization_page.notify.connect(self.show_toast)
         self.customization_page.effects_changed.connect(self._apply_effects_settings)
         self.customization_page.tile_appearance_changed.connect(self._apply_tile_appearance)
-        self.customization_page.sidebar_changed.connect(self._apply_sidebar_settings)
 
         self.settings_page.update_check_requested.connect(self._on_manual_update_check)
         self.settings_page.update_install_requested.connect(self._on_update_install)
@@ -398,6 +357,7 @@ class MainWindow(QMainWindow):
 
         self.autoclicker_page.notify.connect(self.show_toast)
         self.autoclicker_page.open_settings_requested.connect(self._open_settings)
+        self.soundpad_page.notify.connect(self.show_toast)
         self.scenario_hotkey_triggered.connect(self._run_scenario)
 
         self.app_op_finished.connect(self._on_app_op_finished)
@@ -412,7 +372,7 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence("Ctrl+N"), self, activated=self._on_add_app),
             QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_home_search),
             QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_library_search),
-            QShortcut(QKeySequence("Ctrl+,"), self, activated=self._open_settings),
+            QShortcut(QKeySequence("Ctrl+,"), self, activated=self._open_quick_settings),
             QShortcut(QKeySequence("F5"), self, activated=self._on_f5),
             QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_escape),
         ]
@@ -500,30 +460,27 @@ class MainWindow(QMainWindow):
             page = self._pages[index]
             if previous is not None and previous is not page:
                 self._animate_page(page)
-            self._sidebar.setVisible(False)
             self._tab_bar.setVisible(False)
             self._titlebar.set_back_visible(False)
-            for btn in self._nav_buttons:
-                btn.setChecked(False)
+            self._refresh_main_menu()
             return
         if key not in self._open_tabs:
             self._open_tabs.append(key)
         self._active_tab_key = key
         self._tab_bar.set_tabs(list(self._open_tabs), key, self._page_titles)
-        self._sidebar.setVisible(True)
         self._tab_bar.setVisible(True)
         self._titlebar.set_back_visible(True)
         self._stack.setCurrentIndex(index)
         page = self._pages[index]
         if previous is not None and previous is not page:
             self._animate_page(page)
-        for i, btn in enumerate(self._nav_buttons):
-            btn.setChecked(i == index)
         if page is self.settings_page:
             self.settings_page.refresh_from_config()
         elif page is self.customization_page:
             self.customization_page.refresh_from_config()
             self.customization_page.set_active_theme(self.theme["id"])
+        elif page is self.hub_page:
+            self.hub_page._on_tab_changed(self.hub_page.stack.currentIndex())
         elif page is self.main_menu_page:
             self._refresh_main_menu()
 
@@ -536,9 +493,8 @@ class MainWindow(QMainWindow):
             self._open_page_by_key("applications")
             self.applications_page.show_apps()
         elif key == "presets":
-            self._open_page_by_key("hub")
-            self.hub_page.show_scenarios()
-        elif key == "new":
+            self._open_page_by_key("presets")
+        elif key == "hub":
             self._open_page_by_key("hub")
             self.hub_page.show_catalog()
         else:
@@ -577,7 +533,19 @@ class MainWindow(QMainWindow):
         menu.exec(self._tab_bar.plus_global_pos())
 
     def _open_settings(self) -> None:
+        self._quick_overlay.hide()
         self._open_page_by_key("settings")
+
+    def _open_quick_settings(self) -> None:
+        if self._quick_overlay.isVisible():
+            self._quick_overlay.close_overlay()
+            return
+        self._quick_overlay.open_overlay(self.theme["id"])
+
+    def _on_quick_settings_changed(self) -> None:
+        self._apply_effects_settings()
+        self.customization_page.refresh_from_config()
+        self.settings_page.refresh_from_config()
 
     def _on_open_library(self) -> None:
         self._open_page_by_key("hub")
@@ -605,6 +573,9 @@ class MainWindow(QMainWindow):
         self.update_manager.check(manual=True)
 
     def _on_escape(self) -> None:
+        if self._quick_overlay.isVisible():
+            self._quick_overlay.close_overlay()
+            return
         if self._stack.currentWidget() is self.applications_page and self.applications_page.stack.currentWidget() is self.home_page:
             self.home_page.reset_filter()
 
@@ -746,6 +717,7 @@ class MainWindow(QMainWindow):
         if version:
             self.config.update_settings(dismissed_update_version=version)
         self.home_page.hide_update()
+        self.main_menu_page.hide_update()
         self.show_toast("Напоминание об обновлении осталось в разделе «Настройки»", "info")
 
     def _on_update_state(self, state: str, payload: Any) -> None:
@@ -758,8 +730,10 @@ class MainWindow(QMainWindow):
             dismissed = str(self.config.settings().get("dismissed_update_version") or "")
             if version and version != dismissed:
                 self.home_page.show_update(info)
+                self.main_menu_page.show_update(info)
             else:
                 self.home_page.hide_update()
+                self.main_menu_page.hide_update()
             self._titlebar.set_update_available(version)
             if version and version != self._update_notified_version:
                 self._update_notified_version = version
@@ -772,19 +746,23 @@ class MainWindow(QMainWindow):
                     )
         elif state == "uptodate":
             self.home_page.hide_update()
+            self.main_menu_page.hide_update()
             self._titlebar.set_update_available("")
             if payload.get("manual"):
                 self.show_toast(f"У вас последняя версия Slotar ({__version__})", "success")
         elif state == "error":
             self.home_page.hide_update()
+            self.main_menu_page.hide_update()
             self._titlebar.set_update_available("")
             if payload.get("manual"):
                 self.show_toast(f"Не удалось проверить обновления: {payload.get('message') or 'неизвестная ошибка'}", "error", 5200)
         elif state == "idle":
             self.home_page.hide_update()
+            self.main_menu_page.hide_update()
             self._titlebar.set_update_available("")
         elif state in ("downloading", "installing"):
             self.home_page.hide_update()
+            self.main_menu_page.hide_update()
             self._titlebar.set_update_available("")
 
     def _quit_for_update(self) -> None:
@@ -844,7 +822,6 @@ class MainWindow(QMainWindow):
             self.config.set_setting("theme", theme["id"])
         self.themes_page.reload(theme["id"])
         self._apply_theme(theme, persist=False)
-        self._apply_sidebar_settings()
         self._apply_tile_appearance()
         self._apply_effects_settings()
         self._apply_page_bindings()
@@ -852,6 +829,7 @@ class MainWindow(QMainWindow):
         self.settings_page.refresh_from_config()
         self.customization_page.refresh_from_config()
         self.autoclicker_page.reload_from_config()
+        self.soundpad_page.reload_from_config()
         self._apply_scenario_hotkeys()
         self._tick()
 
@@ -871,12 +849,6 @@ class MainWindow(QMainWindow):
                 int(stats.get("total_launches") or 0),
             )
 
-            self._nav_buttons[self._page_index["main"]].set_badge("")
-            self._nav_buttons[self._page_index["applications"]].set_badge(
-                str(self._running_count) if self._running_count else ""
-            )
-            scenario_badge = len(self._scenario_active) + len(self._scenario_running)
-            self._nav_buttons[self._page_index["hub"]].set_badge(str(scenario_badge) if scenario_badge else "")
             self._update_tray()
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -1148,91 +1120,7 @@ class MainWindow(QMainWindow):
             self.home_page.apply_appearance_settings(style, opacity)
 
     def _apply_sidebar_settings(self) -> None:
-        if not hasattr(self, "_sidebar"):
-            return
-        settings = self.config.settings()
-        pos = str(settings.get("sidebar_position") or "left").lower()
-        if pos not in ("left", "right", "top", "bottom"):
-            pos = "left"
-        try:
-            width = max(180, min(320, int(settings.get("sidebar_width") or 224)))
-        except (TypeError, ValueError):
-            width = 224
-        show_discord = bool(settings.get("sidebar_show_discord", True))
-        show_version = bool(settings.get("sidebar_show_version", True))
-        raw_order = settings.get("sidebar_order")
-        order = [str(x) for x in raw_order] if isinstance(raw_order, list) else []
-        order = [pid for pid in order if pid in self._nav_map]
-        for pid in PAGE_IDS:
-            if pid not in order:
-                order.append(pid)
-
-        vertical = pos in ("left", "right")
-        if vertical:
-            self._sidebar.setFixedWidth(width)
-            self._sidebar.setMinimumHeight(0)
-            self._sidebar.setMaximumHeight(16777215)
-            self._side_layout.setDirection(QBoxLayout.TopToBottom)
-            self._side_layout.setContentsMargins(14, 16, 14, 14)
-            self._nav_layout.setDirection(QBoxLayout.TopToBottom)
-            self._nav_caption.setVisible(True)
-            self._discord_btn.setVisible(show_discord)
-            self._side_footer.setVisible(show_version)
-            for btn in self._nav_buttons:
-                btn.setMinimumWidth(0)
-                btn.setMaximumWidth(16777215)
-        else:
-            self._sidebar.setFixedHeight(66)
-            self._sidebar.setMinimumWidth(0)
-            self._sidebar.setMaximumWidth(16777215)
-            self._side_layout.setDirection(QBoxLayout.LeftToRight)
-            self._side_layout.setContentsMargins(12, 10, 12, 10)
-            self._nav_layout.setDirection(QBoxLayout.LeftToRight)
-            self._nav_caption.setVisible(False)
-            self._discord_btn.setVisible(False)
-            self._side_footer.setVisible(False)
-            for btn in self._nav_buttons:
-                btn.setMinimumWidth(0)
-                btn.setMaximumWidth(128)
-
-        while self._nav_layout.count():
-            self._nav_layout.takeAt(0)
-        for pid in order:
-            btn = self._nav_map.get(pid)
-            if btn is not None:
-                self._nav_layout.addWidget(btn)
-                btn.show()
-
-        if hasattr(self, "_body_grid"):
-            while self._body_grid.count():
-                self._body_grid.takeAt(0)
-            for col in range(2):
-                self._body_grid.setColumnStretch(col, 0)
-            for row in range(2):
-                self._body_grid.setRowStretch(row, 0)
-            if pos == "left":
-                self._body_grid.addWidget(self._sidebar, 0, 0)
-                self._body_grid.addWidget(self._content_host, 0, 1)
-                self._body_grid.setColumnStretch(1, 1)
-                self._body_grid.setRowStretch(0, 1)
-            elif pos == "right":
-                self._body_grid.addWidget(self._content_host, 0, 0)
-                self._body_grid.addWidget(self._sidebar, 0, 1)
-                self._body_grid.setColumnStretch(0, 1)
-                self._body_grid.setRowStretch(0, 1)
-            elif pos == "top":
-                self._body_grid.addWidget(self._sidebar, 0, 0)
-                self._body_grid.addWidget(self._content_host, 1, 0)
-                self._body_grid.setColumnStretch(0, 1)
-                self._body_grid.setRowStretch(1, 1)
-            else:
-                self._body_grid.addWidget(self._content_host, 0, 0)
-                self._body_grid.addWidget(self._sidebar, 1, 0)
-                self._body_grid.setColumnStretch(0, 1)
-                self._body_grid.setRowStretch(0, 1)
-        self._sidebar.setProperty("side", pos)
-        repolish(self._sidebar)
-        self._position_overlays()
+        return
 
     def _on_pin_requested(self, app_id: str, pinned: bool) -> None:
         updated = self.config.set_pinned(app_id, bool(pinned))
@@ -1411,8 +1299,7 @@ class MainWindow(QMainWindow):
             data["autostart"] = False
         scenario = self.config.add_scenario(data)
         self._refresh_views()
-        self._open_page_by_key("hub")
-        self.hub_page.show_scenarios()
+        self._open_page_by_key("presets")
         self.show_toast(f"Сценарий «{scenario['name']}» создан", "success")
 
     def _on_edit_scenario(self, scenario_id: str) -> None:
@@ -1734,7 +1621,7 @@ class MainWindow(QMainWindow):
         maximized = self.isMaximized()
         if self.isVisible():
             self._was_maximized = maximized
-        for widget in (self._root, self._titlebar, self._sidebar):
+        for widget in (self._root, self._titlebar):
             widget.setProperty("maximized", "true" if maximized else "false")
             repolish(widget)
         self._titlebar.set_maximized(maximized)
@@ -1753,6 +1640,10 @@ class MainWindow(QMainWindow):
         if self._toast.isVisible():
             self._toast._reposition()
             self._toast.raise_()
+        if hasattr(self, "_quick_overlay"):
+            self._quick_overlay.setGeometry(rect)
+            if self._quick_overlay.isVisible():
+                self._quick_overlay.raise_()
 
     def _frameless_hit_test(self, message: int) -> int:
         """Вычисляет зону изменения размера безрамного окна по сообщению WM_NCHITTEST."""

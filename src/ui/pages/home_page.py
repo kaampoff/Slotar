@@ -199,10 +199,10 @@ class HomePage(QWidget):
         self._empty_label.setObjectName("EmptyText")
         self._empty_label.setWordWrap(True)
         empty_layout.addWidget(self._empty_label, 1)
-        self._empty_library_btn = QPushButton("Открыть библиотеку", self._empty)
+        self._empty_library_btn = QPushButton("Добавить приложение", self._empty)
         self._empty_library_btn.setObjectName("Primary")
         self._empty_library_btn.setCursor(Qt.PointingHandCursor)
-        self._empty_library_btn.clicked.connect(self.open_library_requested.emit)
+        self._empty_library_btn.clicked.connect(self.add_app_requested.emit)
         empty_layout.addWidget(self._empty_library_btn)
         layout.addWidget(self._empty)
 
