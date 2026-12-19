@@ -30,7 +30,7 @@ SIDEBAR_POSITIONS = ("left", "right", "top", "bottom")
 TILE_STYLES = ("solid", "glass", "blur")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "theme": "slotar-neon",
+    "theme": "graphite",
     "minimize_to_tray": True,
     "run_at_startup": False,
     "tray_notifications": True,

@@ -19,6 +19,7 @@ class AppTitleBar(QFrame):
     close_requested = Signal()
     update_clicked = Signal()
     settings_clicked = Signal()
+    home_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -32,6 +33,14 @@ class AppTitleBar(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 0, 10, 0)
         layout.setSpacing(9)
+
+        self._back_btn = QPushButton("← Главная", self)
+        self._back_btn.setObjectName("TitleBarBack")
+        self._back_btn.setCursor(Qt.PointingHandCursor)
+        self._back_btn.setToolTip("Вернуться на главный экран")
+        self._back_btn.setVisible(False)
+        self._back_btn.clicked.connect(self.home_requested.emit)
+        layout.addWidget(self._back_btn)
 
         logo = QLabel(self)
         logo.setFixedSize(26, 26)
@@ -73,6 +82,9 @@ class AppTitleBar(QFrame):
         for child in self.findChildren(QWidget):
             if not isinstance(child, (IconButton, QPushButton)):
                 child.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def set_back_visible(self, visible: bool) -> None:
+        self._back_btn.setVisible(bool(visible))
 
     def set_maximized(self, maximized: bool) -> None:
         self._max_btn.set_glyph("restore" if maximized else "maximize")

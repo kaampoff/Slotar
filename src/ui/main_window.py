@@ -176,8 +176,8 @@ class MainWindow(QMainWindow):
             "settings": "Настройки",
         }
         self._page_index = {pid: index for index, pid in enumerate(PAGE_IDS)}
-        self._open_tabs: list[str] = ["main"]
-        self._active_tab_key = "main"
+        self._open_tabs: list[str] = []
+        self._active_tab_key = ""
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
@@ -185,7 +185,7 @@ class MainWindow(QMainWindow):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setMinimumSize(1020, 660)
 
-        active_theme_id = str(config.settings().get("theme") or "slotar-neon")
+        active_theme_id = str(config.settings().get("theme") or "graphite")
         self.theme: dict[str, Any] = theme_lib.get_theme(active_theme_id) or dict(theme_lib.BUILTIN_THEMES[0])
 
         self._build_ui()
@@ -312,6 +312,8 @@ class MainWindow(QMainWindow):
             self._nav_map[key] = btn
         self._nav_buttons[0].setChecked(True)
         self._tab_bar.set_tabs(list(self._open_tabs), self._active_tab_key, self._page_titles)
+        self._tab_bar.setVisible(False)
+        self._sidebar.setVisible(False)
         self._side_layout.addStretch(1)
 
         self._discord_btn = QPushButton("Discord", self._sidebar)
@@ -344,12 +346,13 @@ class MainWindow(QMainWindow):
         self._titlebar.close_requested.connect(self.close)
         self._titlebar.settings_clicked.connect(self._open_settings)
         self._titlebar.update_clicked.connect(self._open_settings)
+        self._titlebar.home_requested.connect(self._on_home_requested)
 
         self._tab_bar.tab_selected.connect(self._select_tab)
         self._tab_bar.tab_closed.connect(self._close_tab)
         self._tab_bar.add_requested.connect(self._show_add_tab_menu)
 
-        self.main_menu_page.navigate_requested.connect(self._open_page_by_key)
+        self.main_menu_page.navigate_requested.connect(self._on_landing_navigate)
         self.main_menu_page.run_scenario_requested.connect(self._run_scenario)
         self.main_menu_page.stop_scenario_requested.connect(self._stop_scenario)
         self.main_menu_page.toggle_app_requested.connect(self._on_toggle_app)
@@ -490,11 +493,26 @@ class MainWindow(QMainWindow):
         if key not in self._page_index:
             key = "main"
         index = self._page_index[key]
+        previous = self._stack.currentWidget()
+        if key == "main":
+            self._active_tab_key = "main"
+            self._stack.setCurrentIndex(index)
+            page = self._pages[index]
+            if previous is not None and previous is not page:
+                self._animate_page(page)
+            self._sidebar.setVisible(False)
+            self._tab_bar.setVisible(False)
+            self._titlebar.set_back_visible(False)
+            for btn in self._nav_buttons:
+                btn.setChecked(False)
+            return
         if key not in self._open_tabs:
             self._open_tabs.append(key)
         self._active_tab_key = key
         self._tab_bar.set_tabs(list(self._open_tabs), key, self._page_titles)
-        previous = self._stack.currentWidget()
+        self._sidebar.setVisible(True)
+        self._tab_bar.setVisible(True)
+        self._titlebar.set_back_visible(True)
         self._stack.setCurrentIndex(index)
         page = self._pages[index]
         if previous is not None and previous is not page:
@@ -508,6 +526,23 @@ class MainWindow(QMainWindow):
             self.customization_page.set_active_theme(self.theme["id"])
         elif page is self.main_menu_page:
             self._refresh_main_menu()
+
+    def _on_home_requested(self) -> None:
+        self._open_page_by_key("main")
+
+    def _on_landing_navigate(self, key: str) -> None:
+        key = str(key or "applications")
+        if key == "applications":
+            self._open_page_by_key("applications")
+            self.applications_page.show_apps()
+        elif key == "presets":
+            self._open_page_by_key("hub")
+            self.hub_page.show_scenarios()
+        elif key == "new":
+            self._open_page_by_key("hub")
+            self.hub_page.show_catalog()
+        else:
+            self._open_page_by_key(key)
 
     def _select_tab(self, key: str) -> None:
         if key in self._open_tabs and key != self._active_tab_key:
@@ -531,6 +566,8 @@ class MainWindow(QMainWindow):
     def _show_add_tab_menu(self) -> None:
         menu = QMenu(self)
         for key in PAGE_IDS:
+            if key == "main":
+                continue
             title = self._page_titles.get(key, key)
             if key in self._open_tabs:
                 title = f"• {title}"
@@ -800,7 +837,7 @@ class MainWindow(QMainWindow):
         self._scenario_stopping.clear()
         self._busy.clear()
         self._awaiting.clear()
-        theme_id = str(self.config.settings().get("theme") or "slotar-neon")
+        theme_id = str(self.config.settings().get("theme") or "graphite")
         theme = theme_lib.get_theme(theme_id)
         if theme is None:
             theme = dict(theme_lib.BUILTIN_THEMES[0])

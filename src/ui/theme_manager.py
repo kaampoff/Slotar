@@ -62,6 +62,8 @@ QWidget#Root[maximized="true"] { border: 0px; border-radius: 0px; }
 
 QFrame#TitleBar { background-color: $bg_soft; border: none; border-bottom: 1px solid $border; border-top-left-radius: 12px; border-top-right-radius: 12px; }
 QFrame#TitleBar[maximized="true"] { border-radius: 0px; }
+QPushButton#TitleBarBack { background: transparent; border: none; color: $text_muted; font-size: 12px; font-weight: 600; padding: 5px 8px; border-radius: 7px; }
+QPushButton#TitleBarBack:hover { color: $text; background-color: $text_a08; }
 QWidget#BrowserTabBar { background-color: $bg; border-bottom: 1px solid $border; }
 QFrame#BrowserTab { background-color: $panel; border: 1px solid transparent; border-bottom: none; border-top-left-radius: 9px; border-top-right-radius: 9px; }
 QFrame#BrowserTab:hover { background-color: $panel_hover; }

@@ -114,12 +114,12 @@ BUILTIN_THEMES: list[dict[str, Any]] = [
         "Graphite Pro",
         True,
         {
-            "bg": "#0d0d0f", "panel": "#161618", "panel_alt": "#1f1f22",
-            "border": "#2c2c31", "text": "#fafafa", "text_muted": "#9a9aa5",
-            "accent": "#f4f4f5", "accent_2": "#a1a1aa", "accent_text": "#111113",
-            "success": "#4ade80", "danger": "#f87171", "warning": "#facc15",
+            "bg": "#08080a", "panel": "#111114", "panel_alt": "#18181c",
+            "border": "#232329", "text": "#f4f4f6", "text_muted": "#8e8e98",
+            "accent": "#ff2d62", "accent_2": "#ff7a59", "accent_text": "#ffffff",
+            "success": "#3ddc97", "danger": "#ff4d6d", "warning": "#f5b942",
         },
-        radius=14,
+        radius=18,
     ),
     _preset(
         "nord-frost",

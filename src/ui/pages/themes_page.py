@@ -252,7 +252,7 @@ class ThemesPage(QWidget):
         if select_id and select_id in ids:
             self._selected_id = select_id
         elif self._selected_id not in ids:
-            self._selected_id = self._active_id if self._active_id in ids else "slotar-neon"
+            self._selected_id = self._active_id if self._active_id in ids else "graphite"
         while self._grid.count():
             item = self._grid.takeAt(0)
             widget = item.widget()
@@ -358,7 +358,7 @@ class ThemesPage(QWidget):
             return
         theme_lib.delete_custom_theme(theme["id"])
         was_active = theme["id"] == self._active_id
-        fallback = "slotar-neon"
+        fallback = "graphite"
         self.reload(fallback if was_active else self._active_id)
         if was_active:
             self.apply_requested.emit(fallback)
