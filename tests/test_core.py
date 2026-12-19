@@ -345,6 +345,18 @@ class AutostartTests(unittest.TestCase):
         self.assertIn("--autostart", autostart.target_command())
 
 
+class InstallerTests(unittest.TestCase):
+    def test_postinstall_launch_keeps_admin_rights(self):
+        text = (ROOT / "installer" / "Slotar.iss").read_text(encoding="utf-8")
+        lines = [line.strip() for line in text.splitlines() if line.strip().startswith("Filename:")]
+        launch_lines = [line for line in lines if "MyAppExeName" in line and "postinstall" in line]
+        self.assertEqual(len(launch_lines), 1)
+        self.assertIn("runascurrentuser", launch_lines[0])
+        restart_lines = [line for line in lines if "MyAppExeName" in line and "IsUpdateRestart" in line]
+        self.assertEqual(len(restart_lines), 1)
+        self.assertIn("runascurrentuser", restart_lines[0])
+
+
 class ReleaseScriptTests(unittest.TestCase):
     def test_bump_version(self):
         import release

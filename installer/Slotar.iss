@@ -68,10 +68,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: 
 [Run]
 ; Тихая регистрация задачи Планировщика Windows с наивысшими правами (без UAC при входе).
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-autostart"; Flags: runhidden waituntilterminated; Tasks: autostart; StatusMsg: "Настраиваем автозапуск Slotar…"
-; Обычный запуск после установки в интерактивном режиме.
-Filename: "{app}\{#MyAppExeName}"; Description: "Запустить Slotar"; Flags: nowait postinstall skipifsilent
+; Обычный запуск после установки в интерактивном режиме (с правами установщика, без ошибки 740).
+Filename: "{app}\{#MyAppExeName}"; Description: "Запустить Slotar"; Flags: nowait postinstall skipifsilent runascurrentuser
 ; Перезапуск после тихого обновления (установщик вызывается с параметром /RESTART=1).
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: IsUpdateRestart
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runascurrentuser; Check: IsUpdateRestart
 
 [UninstallRun]
 Filename: "schtasks.exe"; Parameters: "/Delete /TN ""Slotar Autostart"" /F"; Flags: runhidden; RunOnceId: "DeleteSlotarAutostart"
