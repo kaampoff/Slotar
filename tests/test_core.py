@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -22,7 +23,7 @@ if str(SRC) not in sys.path:
 _TMP = tempfile.mkdtemp(prefix="slotar-tests-")
 os.environ.setdefault("SLOTAR_DATA_DIR", _TMP)
 
-from core import autostart, backup, config as config_mod, diagnostics, logger as loglib, processes, scenarios, themes, updater  # noqa: E402
+from core import autoclicker, autostart, backup, config as config_mod, diagnostics, logger as loglib, processes, scenarios, themes, updater  # noqa: E402
 from core.config import ConfigStore, normalize_app, normalize_scenario, split_processes  # noqa: E402
 
 
@@ -265,6 +266,62 @@ class BackupAndDiagnosticsTests(unittest.TestCase):
                     self.assertIn("Тест", text)
                     self.assertIn("Проверка зависания", text)
                     self.assertIn("Стеки потоков", text)
+
+
+class AutoclickerAndEffectsTests(unittest.TestCase):
+    def test_parse_hotkey(self):
+        self.assertEqual(autoclicker.parse_hotkey("F6"), (0, 0x75))
+        self.assertEqual(autoclicker.parse_hotkey("Ctrl+Shift+A"), (autoclicker.MOD_CONTROL | autoclicker.MOD_SHIFT, ord("A")))
+        self.assertEqual(autoclicker.parse_hotkey("Alt+1"), (autoclicker.MOD_ALT, ord("1")))
+        with self.assertRaises(ValueError):
+            autoclicker.parse_hotkey("")
+        with self.assertRaises(ValueError):
+            autoclicker.parse_hotkey("Ctrl+F99")
+
+    def test_autoclicker_clicks_and_stops(self):
+        events: list[int] = []
+        moves: list[tuple[int, int]] = []
+        clicker = autoclicker.Autoclicker(click_func=events.append, move_func=lambda x, y: moves.append((x, y)))
+        clicker.start(interval_ms=10, button="left", mode="point", point=(120, 240))
+        time.sleep(0.12)
+        self.assertTrue(clicker.running)
+        clicker.stop()
+        self.assertFalse(clicker.running)
+        self.assertGreater(clicker.count, 2)
+        self.assertIn(autoclicker.MOUSEEVENTF_LEFTDOWN, events)
+        self.assertIn(autoclicker.MOUSEEVENTF_LEFTUP, events)
+        self.assertGreaterEqual(len(moves), 1)
+        self.assertEqual(moves[0], (120, 240))
+
+    def test_background_presets_available(self):
+        from ui import effects
+
+        ids = [pid for pid, _ in effects.BACKGROUND_PRESETS]
+        names = [name for _, name in effects.BACKGROUND_PRESETS]
+        self.assertGreaterEqual(len(ids) - 1, 20)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len(names), len(set(names)))
+        for pid in ids:
+            if pid == "static":
+                continue
+            self.assertTrue(hasattr(effects.AnimatedBackground, f"_draw_{pid}"), pid)
+
+    def test_new_defaults_present(self):
+        store = ConfigStore(Path(tempfile.gettempdir()) / f"slotar-defaults-{os.getpid()}.json")
+        try:
+            s = store.settings()
+            self.assertEqual(s["autoclicker_hotkey"], "F6")
+            self.assertFalse(s["animation_enabled"])
+            self.assertEqual(s["animation_preset"], "static")
+            self.assertFalse(s["animation_snow"])
+            self.assertFalse(s["animation_garland"])
+            self.assertTrue(s["animation_transitions"])
+            self.assertEqual(s["autoclicker"]["interval"], 100)
+        finally:
+            try:
+                store.path.unlink()
+            except OSError:
+                pass
 
 
 class ProcessMonitoringTests(unittest.TestCase):

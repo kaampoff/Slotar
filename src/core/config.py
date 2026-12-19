@@ -28,6 +28,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "window": {"x": None, "y": None, "w": 1320, "h": 840, "maximized": False},
     "dismissed_update_version": "",
     "last_update_check": 0,
+    "animation_enabled": False,
+    "animation_preset": "static",
+    "animation_intensity": 60,
+    "animation_snow": False,
+    "animation_garland": False,
+    "animation_transitions": True,
+    "autoclicker_hotkey": "F6",
+    "autoclicker": {"interval": 100, "button": "left", "mode": "cursor", "point": None},
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {

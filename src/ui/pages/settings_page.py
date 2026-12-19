@@ -7,18 +7,21 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QStandardPaths, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QStandardPaths, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -26,10 +29,12 @@ from PySide6.QtWidgets import (
 from core import autostart as autostart_lib
 from core import backup as backup_lib
 from core import diagnostics as diagnostics_lib
+from core.autoclicker import parse_hotkey
 from core.paths import data_dir, logs_dir, resource
 from core.themes import resolve_colors
 from core.updater import releases_page_url
 from core.version import APP_NAME, APP_TAGLINE, AUTHOR, DISCORD_URL, GITHUB_REPO, __version__
+from ui.effects import BACKGROUND_PRESETS
 from ui.widgets import ToggleSwitch, confirm, hline
 
 
@@ -45,6 +50,8 @@ class SettingsPage(QWidget):
     update_check_requested = Signal()
     update_install_requested = Signal()
     backup_imported = Signal()
+    autoclicker_hotkey_changed = Signal(str)
+    effects_changed = Signal()
     notify = Signal(str, str)
 
     def __init__(self, config: Any, parent: QWidget | None = None) -> None:
@@ -89,8 +96,15 @@ class SettingsPage(QWidget):
         title.setObjectName("H1")
         self._content_layout.addWidget(title)
 
+        self._hotkey_timer = QTimer(self)
+        self._hotkey_timer.setSingleShot(True)
+        self._hotkey_timer.setInterval(450)
+        self._hotkey_timer.timeout.connect(self._save_hotkey)
+        self._refreshing = False
+
         self._build_updates_card(content)
         self._build_behavior_card(content)
+        self._build_effects_card(content)
         self._build_data_card(content)
         self._build_backup_card(content)
         self._build_diagnostics_card(content)
@@ -360,6 +374,102 @@ class SettingsPage(QWidget):
             self._autostart_switch.set_checked_silent(not checked)
             self.notify.emit(f"Не удалось изменить автозапуск: {message}", "error")
 
+    # ---------- оформление и анимации ----------
+    def _build_effects_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Оформление и анимации")
+        desc = QLabel(
+            "Анимированный фон, снег, гирлянда и плавные переходы между разделами. "
+            "Всё можно включить и выключить в любой момент; по умолчанию анимации отключены.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        self._animations_switch = ToggleSwitch(card)
+        self._animations_switch.toggled.connect(self._on_effects_changed)
+        layout.addWidget(
+            self._switch_row(
+                card,
+                "Анимации и эффекты",
+                "Главный переключатель для фона, снега, гирлянды и переходов.",
+                self._animations_switch,
+            )
+        )
+        layout.addWidget(hline(card))
+
+        preset_row = QWidget(card)
+        preset_row.setObjectName("Transparent")
+        preset_layout = QHBoxLayout(preset_row)
+        preset_layout.setContentsMargins(0, 2, 0, 2)
+        preset_layout.setSpacing(14)
+        preset_text = QVBoxLayout()
+        preset_text.setSpacing(1)
+        preset_title = QLabel("Фон окна", preset_row)
+        preset_title.setStyleSheet("font-weight: 600;")
+        preset_text.addWidget(preset_title)
+        preset_hint = QLabel("24 анимированных пресета или спокойный статичный фон.", preset_row)
+        preset_hint.setObjectName("Small")
+        preset_text.addWidget(preset_hint)
+        preset_layout.addLayout(preset_text, 1)
+        self._preset_combo = QComboBox(preset_row)
+        self._preset_combo.setMinimumWidth(250)
+        for preset_id, preset_name in BACKGROUND_PRESETS:
+            self._preset_combo.addItem(preset_name, preset_id)
+        self._preset_combo.currentIndexChanged.connect(self._on_effects_changed)
+        preset_layout.addWidget(self._preset_combo, 0, Qt.AlignVCenter)
+        layout.addWidget(preset_row)
+        layout.addWidget(hline(card))
+
+        intensity_row = QWidget(card)
+        intensity_row.setObjectName("Transparent")
+        intensity_layout = QHBoxLayout(intensity_row)
+        intensity_layout.setContentsMargins(0, 2, 0, 2)
+        intensity_layout.setSpacing(14)
+        intensity_title = QLabel("Интенсивность", intensity_row)
+        intensity_title.setStyleSheet("font-weight: 600;")
+        intensity_layout.addWidget(intensity_title, 1)
+        self._intensity_slider = QSlider(Qt.Horizontal, intensity_row)
+        self._intensity_slider.setRange(0, 100)
+        self._intensity_slider.setSingleStep(5)
+        self._intensity_slider.setMinimumWidth(190)
+        self._intensity_slider.valueChanged.connect(self._on_effects_changed)
+        intensity_layout.addWidget(self._intensity_slider, 0, Qt.AlignVCenter)
+        self._intensity_label = QLabel("60%", intensity_row)
+        self._intensity_label.setObjectName("Small")
+        self._intensity_label.setMinimumWidth(42)
+        self._intensity_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        intensity_layout.addWidget(self._intensity_label)
+        layout.addWidget(intensity_row)
+
+        self._snow_switch = ToggleSwitch(card)
+        self._snow_switch.toggled.connect(self._on_effects_changed)
+        layout.addWidget(self._switch_row(card, "Снег", "Падающие снежинки поверх окна.", self._snow_switch))
+        self._garland_switch = ToggleSwitch(card)
+        self._garland_switch.toggled.connect(self._on_effects_changed)
+        layout.addWidget(
+            self._switch_row(card, "Гирлянда", "Работающие лампочки по верхнему краю окна в цветах темы.", self._garland_switch)
+        )
+        self._transitions_switch = ToggleSwitch(card)
+        self._transitions_switch.toggled.connect(self._on_effects_changed)
+        layout.addWidget(
+            self._switch_row(card, "Плавные переходы", "Плавное появление разделов при переключении.", self._transitions_switch)
+        )
+        self._content_layout.addWidget(card)
+
+    def _on_effects_changed(self, *_: Any) -> None:
+        if self._refreshing:
+            return
+        self._intensity_label.setText(f"{int(self._intensity_slider.value())}%")
+        self.config.update_settings(
+            animation_enabled=bool(self._animations_switch.isChecked()),
+            animation_preset=str(self._preset_combo.currentData() or "static"),
+            animation_intensity=int(self._intensity_slider.value()),
+            animation_snow=bool(self._snow_switch.isChecked()),
+            animation_garland=bool(self._garland_switch.isChecked()),
+            animation_transitions=bool(self._transitions_switch.isChecked()),
+        )
+        self.effects_changed.emit()
+
     def refresh_autostart_state(self) -> None:
         actual = autostart_lib.is_autostart_enabled()
         self._autostart_switch.set_checked_silent(actual)
@@ -368,11 +478,38 @@ class SettingsPage(QWidget):
 
     def refresh_from_config(self) -> None:
         s = self.config.settings()
-        self.refresh_autostart_state()
-        self._tray_switch.set_checked_silent(bool(s.get("minimize_to_tray", True)))
-        self._notify_switch.set_checked_silent(bool(s.get("tray_notifications", True)))
-        self._soft_close_switch.set_checked_silent(bool(s.get("soft_close", True)))
-        self._auto_update_switch.set_checked_silent(bool(s.get("check_updates", True)))
+        self._refreshing = True
+        try:
+            self.refresh_autostart_state()
+            self._tray_switch.set_checked_silent(bool(s.get("minimize_to_tray", True)))
+            self._notify_switch.set_checked_silent(bool(s.get("tray_notifications", True)))
+            self._soft_close_switch.set_checked_silent(bool(s.get("soft_close", True)))
+            self._auto_update_switch.set_checked_silent(bool(s.get("check_updates", True)))
+            self._animations_switch.set_checked_silent(bool(s.get("animation_enabled", False)))
+            self._snow_switch.set_checked_silent(bool(s.get("animation_snow", False)))
+            self._garland_switch.set_checked_silent(bool(s.get("animation_garland", False)))
+            self._transitions_switch.set_checked_silent(bool(s.get("animation_transitions", True)))
+            preset_id = str(s.get("animation_preset") or "static")
+            idx = self._preset_combo.findData(preset_id)
+            self._preset_combo.blockSignals(True)
+            self._preset_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self._preset_combo.blockSignals(False)
+            try:
+                intensity = int(s.get("animation_intensity") or 60)
+            except (TypeError, ValueError):
+                intensity = 60
+            intensity = max(0, min(100, intensity))
+            self._intensity_slider.blockSignals(True)
+            self._intensity_slider.setValue(intensity)
+            self._intensity_slider.blockSignals(False)
+            self._intensity_label.setText(f"{intensity}%")
+            self._hotkey_timer.stop()
+            hotkey = str(s.get("autoclicker_hotkey") or "")
+            self._hotkey_edit.blockSignals(True)
+            self._hotkey_edit.setKeySequence(QKeySequence(hotkey) if hotkey else QKeySequence())
+            self._hotkey_edit.blockSignals(False)
+        finally:
+            self._refreshing = False
 
     # ---------- данные и горячие клавиши ----------
     def _build_data_card(self, parent: QWidget) -> None:
@@ -395,7 +532,7 @@ class SettingsPage(QWidget):
 
         layout.addWidget(hline(card))
         shortcuts = [
-            ("Ctrl + 1…5", "Разделы"),
+            ("Ctrl + 1…6", "Разделы"),
             ("Ctrl + N", "Новое приложение"),
             ("Ctrl + F", "Поиск на главной"),
             ("Ctrl + K", "Поиск в библиотеке"),
@@ -418,7 +555,63 @@ class SettingsPage(QWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
+        layout.addWidget(hline(card))
+
+        hotkey_row = QWidget(card)
+        hotkey_row.setObjectName("Transparent")
+        hotkey_layout = QHBoxLayout(hotkey_row)
+        hotkey_layout.setContentsMargins(0, 2, 0, 2)
+        hotkey_layout.setSpacing(14)
+        hotkey_text = QVBoxLayout()
+        hotkey_text.setSpacing(1)
+        hotkey_title = QLabel("Автокликер: запуск и остановка", hotkey_row)
+        hotkey_title.setStyleSheet("font-weight: 600;")
+        hotkey_text.addWidget(hotkey_title)
+        hotkey_hint = QLabel("Нажмите сочетание клавиш (например, F6 или Ctrl+Alt+K). Пусто — без горячей клавиши.", hotkey_row)
+        hotkey_hint.setObjectName("Small")
+        hotkey_hint.setWordWrap(True)
+        hotkey_text.addWidget(hotkey_hint)
+        hotkey_layout.addLayout(hotkey_text, 1)
+        self._hotkey_edit = QKeySequenceEdit(hotkey_row)
+        self._hotkey_edit.setMinimumWidth(180)
+        try:
+            self._hotkey_edit.setMaximumSequenceLength(1)
+        except Exception:
+            pass
+        self._hotkey_edit.keySequenceChanged.connect(self._on_hotkey_sequence_changed)
+        if hasattr(self._hotkey_edit, "editingFinished"):
+            self._hotkey_edit.editingFinished.connect(self._save_hotkey)
+        hotkey_layout.addWidget(self._hotkey_edit, 0, Qt.AlignVCenter)
+        layout.addWidget(hotkey_row)
         self._content_layout.addWidget(card)
+
+    def _on_hotkey_sequence_changed(self, *_: Any) -> None:
+        if self._refreshing:
+            return
+        self._hotkey_timer.start()
+
+    def _save_hotkey(self) -> None:
+        if self._refreshing:
+            return
+        self._hotkey_timer.stop()
+        seq = self._hotkey_edit.keySequence()
+        text = "" if seq.isEmpty() else seq.toString(QKeySequence.PortableText)
+        current = str(self.config.settings().get("autoclicker_hotkey") or "")
+        if text == current:
+            return
+        if text:
+            try:
+                parse_hotkey(text)
+            except ValueError as exc:
+                self.notify.emit(f"Не удалось назначить клавишу: {exc}", "warning")
+                self._refreshing = True
+                try:
+                    self._hotkey_edit.setKeySequence(QKeySequence(current) if current else QKeySequence())
+                finally:
+                    self._refreshing = False
+                return
+        self.config.update_settings(autoclicker_hotkey=text)
+        self.autoclicker_hotkey_changed.emit(text)
 
     def _open_path(self, path: Path) -> None:
         try:

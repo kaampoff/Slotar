@@ -7,11 +7,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -44,6 +45,8 @@ from core.processes import (
 from core.themes import resolve_colors
 from core.version import APP_NAME, DISCORD_URL, GITHUB_REPO, __version__
 from ui.dialogs import AppEditorDialog, ScenarioEditorDialog
+from ui.effects import AnimatedBackground, EffectsOverlay
+from ui.pages.autoclicker_page import AutoclickerPage
 from ui.pages.home_page import HomePage
 from ui.pages.library_page import LibraryPage, guess_category
 from ui.pages.scenarios_page import ScenariosPage
@@ -151,6 +154,9 @@ class MainWindow(QMainWindow):
         self._tray_stop_all_action: QAction | None = None
         self._tray_autostart_action: QAction | None = None
         self._last_update_info: dict[str, Any] | None = None
+        self._animations_enabled = False
+        self._transitions_enabled = False
+        self._transition_anim: QPropertyAnimation | None = None
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
@@ -169,6 +175,7 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
 
         self._apply_theme(self.theme, persist=False)
+        self._apply_effects_settings()
         self._refresh_views()
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(1000)
@@ -187,6 +194,10 @@ class MainWindow(QMainWindow):
         root_layout = QVBoxLayout(self._root)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
+
+        self._bg_effects = AnimatedBackground(self._root)
+        self._bg_effects.setGeometry(self._root.rect())
+        self._bg_effects.lower()
 
         self._titlebar = AppTitleBar(self._root)
         root_layout.addWidget(self._titlebar)
@@ -220,8 +231,16 @@ class MainWindow(QMainWindow):
         self.scenarios_page = ScenariosPage(self.config, self._stack)
         self.library_page = LibraryPage(self.config, self._stack, autoload=False)
         self.themes_page = ThemesPage(self.theme["id"], self._stack)
+        self.autoclicker_page = AutoclickerPage(self.config, self._stack)
         self.settings_page = SettingsPage(self.config, self._stack)
-        self._pages = [self.home_page, self.scenarios_page, self.library_page, self.themes_page, self.settings_page]
+        self._pages = [
+            self.home_page,
+            self.scenarios_page,
+            self.library_page,
+            self.themes_page,
+            self.autoclicker_page,
+            self.settings_page,
+        ]
         for page in self._pages:
             self._stack.addWidget(page)
 
@@ -231,7 +250,8 @@ class MainWindow(QMainWindow):
             ("scenarios", "Сценарии", "Ctrl+2", "scenarios"),
             ("library", "Библиотека", "Ctrl+3", "library"),
             ("themes", "Темы", "Ctrl+4", "themes"),
-            ("settings", "Настройки", "Ctrl+5", "settings"),
+            ("autoclicker", "Автокликер", "Ctrl+5", "clock"),
+            ("settings", "Настройки", "Ctrl+6", "settings"),
         ]
         for index, (key, text, hint, icon_name) in enumerate(nav_defs):
             btn = NavButton(icon_name, text, hint, sidebar)
@@ -285,12 +305,15 @@ class MainWindow(QMainWindow):
         self._grip.setStyleSheet("background: transparent; width: 16px; height: 16px;")
         self._grip.setToolTip("Потяните, чтобы изменить размер окна")
         self._grip.raise_()
+        self._overlay_effects = EffectsOverlay(self._root)
+        self._overlay_effects.setGeometry(self._root.rect())
+        self._overlay_effects.raise_()
 
     def _wire_signals(self) -> None:
         self._titlebar.minimize_requested.connect(self.showMinimized)
         self._titlebar.maximize_requested.connect(self._toggle_maximize)
         self._titlebar.close_requested.connect(self.close)
-        self._titlebar.update_clicked.connect(lambda: self.go_to(4))
+        self._titlebar.update_clicked.connect(lambda: self.go_to(5))
 
         self.home_page.add_app_requested.connect(self._on_add_app)
         self.home_page.open_library_requested.connect(lambda: self.go_to(2))
@@ -320,7 +343,12 @@ class MainWindow(QMainWindow):
         self.settings_page.update_check_requested.connect(self._on_manual_update_check)
         self.settings_page.update_install_requested.connect(self._on_update_install)
         self.settings_page.backup_imported.connect(self._on_backup_imported)
+        self.settings_page.autoclicker_hotkey_changed.connect(self._on_autoclicker_hotkey_changed)
+        self.settings_page.effects_changed.connect(self._apply_effects_settings)
         self.settings_page.notify.connect(self.show_toast)
+
+        self.autoclicker_page.notify.connect(self.show_toast)
+        self.autoclicker_page.open_settings_requested.connect(lambda: self.go_to(5))
 
         self.app_op_finished.connect(self._on_app_op_finished)
         self.scenario_run_finished.connect(self._on_scenario_run_finished)
@@ -329,7 +357,7 @@ class MainWindow(QMainWindow):
         self.autostart_finished.connect(self._on_autostart_finished)
 
     def _build_shortcuts(self) -> None:
-        for index in range(5):
+        for index in range(len(self._pages)):
             shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
             shortcut.activated.connect(lambda i=index: self.go_to(i))
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self._on_add_app)
@@ -343,7 +371,11 @@ class MainWindow(QMainWindow):
     # ======================================================================
     def go_to(self, index: int) -> None:
         index = max(0, min(len(self._pages) - 1, int(index)))
+        previous = self._stack.currentWidget()
         self._stack.setCurrentIndex(index)
+        page = self._pages[index]
+        if previous is not None and previous is not page:
+            self._animate_page(page)
         for i, btn in enumerate(self._nav_buttons):
             btn.setChecked(i == index)
         if self._pages[index] is self.settings_page:
@@ -363,7 +395,7 @@ class MainWindow(QMainWindow):
         self.library_page.focus_search()
 
     def _on_f5(self) -> None:
-        self.go_to(4)
+        self.go_to(5)
         self.update_manager.check(manual=True)
 
     def _on_escape(self) -> None:
@@ -461,7 +493,7 @@ class MainWindow(QMainWindow):
             self.show_toast(f"Не удалось изменить автозапуск: {message}", "error", 5000)
 
     def _on_tray_check_updates(self) -> None:
-        self.go_to(4)
+        self.go_to(5)
         self.show_window()
         self.update_manager.check(manual=True)
 
@@ -497,7 +529,7 @@ class MainWindow(QMainWindow):
         self.update_manager.check(manual=True)
 
     def _on_update_install(self) -> None:
-        self.go_to(4)
+        self.go_to(5)
         info = self.update_manager.info or self._last_update_info
         if self.update_manager.state == "available" or (self.update_manager.state == "error" and info):
             self.update_manager.install()
@@ -585,6 +617,10 @@ class MainWindow(QMainWindow):
         apply_theme_tree(self._root, self.theme)
         self.themes_page.set_active_theme(self.theme["id"])
         self._position_overlays()
+        if hasattr(self, "_bg_effects"):
+            self._bg_effects.set_theme(self.theme)
+        if hasattr(self, "_overlay_effects"):
+            self._overlay_effects.set_theme(self.theme)
 
     def _on_backup_imported(self) -> None:
         log.info("Применяем импортированные настройки и темы")
@@ -600,8 +636,10 @@ class MainWindow(QMainWindow):
             self.config.set_setting("theme", theme["id"])
         self.themes_page.reload(theme["id"])
         self._apply_theme(theme, persist=False)
+        self._apply_effects_settings()
         self._refresh_views()
         self.settings_page.refresh_from_config()
+        self.autoclicker_page.reload_from_config()
         self._tick()
 
     # ======================================================================
@@ -808,6 +846,65 @@ class MainWindow(QMainWindow):
                 self.show_toast(f"«{updated['name']}» будет открываться при входе в Windows", "success")
             else:
                 self.show_toast(f"«{updated['name']}» больше не открывается при входе в Windows", "info")
+
+    def _on_autoclicker_hotkey_changed(self, hotkey: str) -> None:
+        ok, error = self.autoclicker_page.apply_hotkey()
+        if ok:
+            self.show_toast(f"Горячая клавиша автокликера: {hotkey}", "success")
+        elif hotkey:
+            self.show_toast(f"Не удалось назначить {hotkey}: {error}", "warning", 5200)
+
+    def _animate_page(self, page: QWidget) -> None:
+        if not (self._animations_enabled and self._transitions_enabled):
+            return
+        try:
+            effect = QGraphicsOpacityEffect(page)
+            effect.setOpacity(0.0)
+            page.setGraphicsEffect(effect)
+            animation = QPropertyAnimation(effect, b"opacity", self)
+            animation.setDuration(180)
+            animation.setStartValue(0.0)
+            animation.setEndValue(1.0)
+            animation.setEasingCurve(QEasingCurve.OutCubic)
+            animation.finished.connect(lambda p=page: p.setGraphicsEffect(None))
+            self._transition_anim = animation
+            animation.start()
+        except Exception:
+            try:
+                page.setGraphicsEffect(None)
+            except Exception:
+                pass
+
+    def _apply_effects_settings(self) -> None:
+        settings = self.config.settings()
+        enabled = bool(settings.get("animation_enabled", False))
+        preset = str(settings.get("animation_preset") or "static")
+        try:
+            intensity = int(settings.get("animation_intensity") or 60)
+        except (TypeError, ValueError):
+            intensity = 60
+        self._animations_enabled = enabled
+        self._transitions_enabled = enabled and bool(settings.get("animation_transitions", True))
+        if not hasattr(self, "_bg_effects") or not hasattr(self, "_overlay_effects"):
+            return
+        self._bg_effects.set_theme(self.theme)
+        self._overlay_effects.set_theme(self.theme)
+        self._bg_effects.apply_settings(enabled, preset, intensity)
+        self._overlay_effects.apply_settings(
+            enabled,
+            bool(settings.get("animation_snow", False)),
+            bool(settings.get("animation_garland", False)),
+            intensity,
+        )
+        visible = self.isVisible() and not self.isMinimized()
+        self._bg_effects.set_window_visible(visible)
+        self._overlay_effects.set_window_visible(visible)
+
+    def _set_effects_visible(self, visible: bool) -> None:
+        if hasattr(self, "_bg_effects"):
+            self._bg_effects.set_window_visible(visible)
+        if hasattr(self, "_overlay_effects"):
+            self._overlay_effects.set_window_visible(visible)
 
     def _on_pin_requested(self, app_id: str, pinned: bool) -> None:
         updated = self.config.set_pinned(app_id, bool(pinned))
@@ -1305,6 +1402,12 @@ class MainWindow(QMainWindow):
 
     def _position_overlays(self) -> None:
         rect = self._root.rect()
+        inner = rect.adjusted(1, 1, -1, -1)
+        if hasattr(self, "_bg_effects"):
+            self._bg_effects.setGeometry(inner)
+        if hasattr(self, "_overlay_effects"):
+            self._overlay_effects.setGeometry(inner)
+            self._overlay_effects.raise_()
         self._grip.move(max(0, rect.width() - self._grip.width() - 4), max(0, rect.height() - self._grip.height() - 4))
         self._grip.raise_()
         if self._toast.isVisible():
@@ -1368,10 +1471,16 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.WindowStateChange:
             QTimer.singleShot(0, self._sync_maximized)
+            self._set_effects_visible(self.isVisible() and not self.isMinimized())
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self._set_effects_visible(not self.isMinimized())
         QTimer.singleShot(0, self._sync_maximized)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        super().hideEvent(event)
+        self._set_effects_visible(False)
 
     def show_window(self) -> None:
         if self.isMinimized():
