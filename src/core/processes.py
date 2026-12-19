@@ -23,8 +23,12 @@ from core.paths import runtime_file
 
 log = get_logger("processes")
 
-_SNAPSHOT_TTL = 0.55
+_SNAPSHOT_TTL = 0.9
+_DETAIL_TTL = 2.5
+_MARK_TTL = 20.0
+_MARKER_SCAN_TTL = 20.0
 _snapshot_cache: dict[str, Any] = {"ts": 0.0, "data": {}}
+_detail_cache: dict[int, tuple[float, float, int]] = {}
 _stats_cache: dict[str, Any] = {"ts": 0.0, "data": {}}
 _own_pid = os.getpid()
 _OWN_NAMES = {"slotar.exe"}
@@ -92,7 +96,12 @@ class ProcessTracker:
         self.path = Path(path) if path else runtime_file()
         self._tracked: dict[str, int] = {}
         self._mark_cache: dict[str, tuple[float, list[int]]] = {}
+        self._mark_requests: set[str] = set()
+        self._marker_scan_cache: dict[str, list[int]] | None = None
+        self._marker_scan_ts = 0.0
+        self._scan_thread: threading.Thread | None = None
         self._lock = threading.RLock()
+        self._scan_lock = threading.Lock()
         self._load()
 
     def _load(self) -> None:
@@ -130,7 +139,9 @@ class ProcessTracker:
         with self._lock:
             if self._tracked.pop(app_id, None) is not None:
                 self._save()
-            self._mark_cache.pop(app_id, None)
+            self._mark_cache[app_id] = (time.time(), [])
+            self._mark_requests.add(app_id)
+        self._schedule_marker_scan()
 
     def tracked_pid(self, app_id: str) -> int | None:
         with self._lock:
@@ -165,24 +176,78 @@ class ProcessTracker:
                     result.append(proc)
         return result
 
+    def prefetch_marks(self, app_ids: list[str]) -> None:
+        ids = [str(a) for a in app_ids if a]
+        if not ids:
+            return
+        now = time.time()
+        with self._lock:
+            for app_id in ids:
+                self._mark_requests.add(app_id)
+                if app_id not in self._mark_cache:
+                    self._mark_cache[app_id] = (now, [])
+        self._schedule_marker_scan()
+
     def marked_pids(self, app_id: str) -> list[int]:
         now = time.time()
-        cached = self._mark_cache.get(app_id)
-        if cached and now - cached[0] < 6.0:
+        with self._lock:
+            self._mark_requests.add(app_id)
+            cached = self._mark_cache.get(app_id)
+        if cached and now - cached[0] < _MARK_TTL:
             return list(cached[1])
-        found: list[int] = []
-        for proc in psutil.process_iter(["pid", "name"]):
-            try:
-                info = proc.info
-                if _is_launcher_process(info.get("pid", 0), info.get("name") or ""):
+        if cached is not None:
+            self._schedule_marker_scan()
+            return list(cached[1])
+        scan = self._scan_markers(force=True)
+        ts = time.time()
+        with self._lock:
+            for aid in list(self._mark_requests):
+                self._mark_cache[aid] = (ts, list(scan.get(aid, [])))
+            return list(self._mark_cache.get(app_id, (ts, []))[1])
+
+    def _scan_markers(self, force: bool = False) -> dict[str, list[int]]:
+        """Один проход по процессам: которые из них несут маркер скрытого запуска."""
+        with self._scan_lock:
+            now = time.time()
+            if not force and self._marker_scan_cache is not None and now - self._marker_scan_ts < _MARKER_SCAN_TTL:
+                return self._marker_scan_cache
+            found: dict[str, list[int]] = {}
+            for proc in psutil.process_iter(["pid", "name"]):
+                try:
+                    info = proc.info
+                    pid = int(info.get("pid") or 0)
+                    name = info.get("name") or ""
+                    if not pid or _is_launcher_process(pid, name):
+                        continue
+                    marker = proc.environ().get(self.MARKER_ENV)
+                    if marker:
+                        found.setdefault(marker, []).append(pid)
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
                     continue
-                env = proc.environ()
-                if env.get(self.MARKER_ENV) == app_id:
-                    found.append(proc.pid)
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
-                continue
-        self._mark_cache[app_id] = (now, found)
-        return list(found)
+            self._marker_scan_cache = found
+            self._marker_scan_ts = time.time()
+            return found
+
+    def _schedule_marker_scan(self) -> None:
+        with self._lock:
+            if self._scan_thread is not None and self._scan_thread.is_alive():
+                return
+            thread = threading.Thread(target=self._background_marker_scan, name="slotar-marker-scan", daemon=True)
+            self._scan_thread = thread
+            thread.start()
+
+    def _background_marker_scan(self) -> None:
+        try:
+            scan = self._scan_markers(force=True)
+            ts = time.time()
+            with self._lock:
+                for aid in list(self._mark_requests):
+                    self._mark_cache[aid] = (ts, list(scan.get(aid, [])))
+        except Exception:
+            log.exception("Не удалось обновить маркеры скрытых приложений")
+        finally:
+            with self._lock:
+                self._scan_thread = None
 
 
 def _proc_name(proc: psutil.Process) -> str:
@@ -192,42 +257,64 @@ def _proc_name(proc: psutil.Process) -> str:
         return ""
 
 
+def _pid_details(pid: int, now: float) -> tuple[float, int] | None:
+    cached = _detail_cache.get(pid)
+    if cached and now - cached[0] < _DETAIL_TTL:
+        return cached[1], cached[2]
+    try:
+        proc = psutil.Process(pid)
+        created = float(proc.create_time())
+        rss = int(proc.memory_info().rss)
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+        _detail_cache.pop(pid, None)
+        return None
+    if created <= 0:
+        created = now
+    _detail_cache[pid] = (now, created, rss)
+    return created, rss
+
+
 def get_snapshot(force: bool = False) -> dict[str, dict[str, Any]]:
-    """Снимок процессов по имени: pids, самый ранний start, суммарный RSS."""
+    """Дешёвый снимок процессов по имени: только pid и имя (без памяти и времени старта)."""
     now = time.time()
     if not force and now - _snapshot_cache["ts"] < _SNAPSHOT_TTL:
         return _snapshot_cache["data"]
 
     result: dict[str, dict[str, Any]] = {}
-    for proc in psutil.process_iter(["pid", "name", "create_time", "memory_info"]):
+    alive: set[int] = set()
+    for proc in psutil.process_iter(["pid", "name"]):
         try:
             info = proc.info
-            pid = info.get("pid") or 0
+            pid = int(info.get("pid") or 0)
             name = (info.get("name") or "").lower()
-            if not name or pid == _own_pid:
+            if not name or not pid or pid == _own_pid:
                 continue
-            created = info.get("create_time") or now
-            mem = info.get("memory_info")
-            rss = int(getattr(mem, "rss", 0) or 0)
-            entry = result.setdefault(name, {"pids": [], "since": created, "rss": 0})
+            entry = result.get(name)
+            if entry is None:
+                entry = {"pids": [], "since": 0.0, "rss": 0}
+                result[name] = entry
             entry["pids"].append(pid)
-            entry["since"] = min(entry["since"], created)
-            entry["rss"] += rss
+            alive.add(pid)
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
-    _snapshot_cache["ts"] = now
+    for pid in list(_detail_cache):
+        if pid not in alive:
+            _detail_cache.pop(pid, None)
+    _snapshot_cache["ts"] = time.time()
     _snapshot_cache["data"] = result
     return result
 
 
 def invalidate_snapshot() -> None:
     _snapshot_cache["ts"] = 0.0
+    _detail_cache.clear()
 
 
 def app_state(app: dict[str, Any], tracker: ProcessTracker | None = None, use_marker: bool = True) -> dict[str, Any]:
     """Возвращает состояние приложения: работает ли, с какого времени, сколько памяти."""
     names = [n for n in split_processes(app.get("process") or "") if n not in _OWN_NAMES]
     snapshot = get_snapshot()
+    now = time.time()
     pids: list[int] = []
     since = 0.0
     rss = 0
@@ -235,9 +322,14 @@ def app_state(app: dict[str, Any], tracker: ProcessTracker | None = None, use_ma
         entry = snapshot.get(name)
         if not entry:
             continue
-        pids.extend(entry["pids"])
-        since = entry["since"] if not since else min(since, entry["since"])
-        rss += int(entry["rss"])
+        for pid in entry["pids"]:
+            details = _pid_details(pid, now)
+            if details is None:
+                continue
+            created, mem_rss = details
+            pids.append(pid)
+            since = created if not since else min(since, created)
+            rss += int(mem_rss)
     if pids:
         return {"running": True, "since": since, "rss_mb": rss / (1024 * 1024), "pids": pids, "tracked": False}
 
@@ -422,7 +514,7 @@ def _elevated_taskkill(pids: list[int]) -> bool:
 def close_app(
     app: dict[str, Any],
     tracker: ProcessTracker | None = None,
-    timeout: float = 2.5,
+    timeout: float = 4.0,
     soft: bool = True,
 ) -> dict[str, Any]:
     """Мягко закрывает окна приложения (WM_CLOSE), затем добивает оставшиеся процессы."""

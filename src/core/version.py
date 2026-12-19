@@ -9,7 +9,7 @@ APP_NAME = "Slotar"
 APP_TAGLINE = "Лаунчер приложений и игр для Windows"
 APP_ID = "Slotar"
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 # Формат: "владелец/репозиторий". Используется для проверки обновлений и ссылок в интерфейсе.
 GITHUB_REPO = "kaampoff/Slotar"

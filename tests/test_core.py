@@ -21,7 +21,7 @@ if str(SRC) not in sys.path:
 _TMP = tempfile.mkdtemp(prefix="slotar-tests-")
 os.environ.setdefault("SLOTAR_DATA_DIR", _TMP)
 
-from core import autostart, config as config_mod, scenarios, themes, updater  # noqa: E402
+from core import autostart, config as config_mod, processes, scenarios, themes, updater  # noqa: E402
 from core.config import ConfigStore, normalize_app, normalize_scenario, split_processes  # noqa: E402
 
 
@@ -176,6 +176,65 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(app["process"], "")
         self.assertFalse(normalize_scenario({"actions": [{"app_id": "x", "action": "invalid", "delay": -3}]})["actions"][0]["action"] == "invalid")
         self.assertEqual(normalize_scenario({"actions": [{"app_id": "x", "action": "launch", "delay": 500}]})["actions"][0]["delay"], 60.0)
+
+
+class ProcessMonitoringTests(unittest.TestCase):
+    def setUp(self):
+        processes.invalidate_snapshot()
+
+    def tearDown(self):
+        processes.invalidate_snapshot()
+
+    def test_snapshot_is_cheap_and_cached(self):
+        class FakeProc:
+            def __init__(self, pid, name):
+                self.info = {"pid": pid, "name": name}
+
+        fake_iter = mock.Mock(return_value=[FakeProc(101, "Demo.EXE"), FakeProc(102, "demo.exe"), FakeProc(103, "other.exe")])
+        with mock.patch.object(processes.psutil, "process_iter", fake_iter):
+            snap = processes.get_snapshot(force=True)
+            again = processes.get_snapshot()
+        self.assertEqual(snap["demo.exe"]["pids"], [101, 102])
+        self.assertEqual(snap["other.exe"]["pids"], [103])
+        self.assertIs(snap, again)
+        self.assertEqual(fake_iter.call_count, 1)
+        self.assertEqual(fake_iter.call_args.args[0], ["pid", "name"])
+
+    def test_app_state_sums_memory_and_earliest_start(self):
+        class FakeProc:
+            def __init__(self, pid, name):
+                self.info = {"pid": pid, "name": name}
+
+        class FakePsutilProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def create_time(self):
+                return 100.0 if self.pid == 1 else 200.0
+
+            def memory_info(self):
+                return mock.Mock(rss=10 * 1024 * 1024 if self.pid == 1 else 5 * 1024 * 1024)
+
+        with mock.patch.object(processes.psutil, "process_iter", return_value=[FakeProc(1, "demo.exe"), FakeProc(2, "demo.exe")]), \
+                mock.patch.object(processes.psutil, "Process", side_effect=FakePsutilProc):
+            state = processes.app_state({"process": "demo.exe"})
+        self.assertTrue(state["running"])
+        self.assertEqual(state["pids"], [1, 2])
+        self.assertAlmostEqual(state["rss_mb"], 15.0, places=2)
+        self.assertEqual(state["since"], 100.0)
+
+    def test_marker_prefetch_is_non_blocking(self):
+        tracker = processes.ProcessTracker(Path(_TMP) / "runtime-test.json")
+        with mock.patch.object(tracker, "_scan_markers", return_value={"app-1": [42]}) as scan:
+            tracker.prefetch_marks(["app-1"])
+            self.assertIsNotNone(tracker._mark_cache.get("app-1"))
+            for _ in range(100):
+                if not (tracker._scan_thread and tracker._scan_thread.is_alive()):
+                    break
+                import time
+                time.sleep(0.02)
+            self.assertEqual(tracker.marked_pids("app-1"), [42])
+            self.assertGreaterEqual(scan.call_count, 1)
 
 
 class ThemeTests(unittest.TestCase):

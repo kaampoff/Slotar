@@ -56,6 +56,7 @@ class HomePage(QWidget):
         self._search = ""
         self._update_info: dict[str, Any] | None = None
         self._running_count = 0
+        self._stats_signature: tuple[int, int, int, int] | None = None
         self._total_count = 0
         self._last_grid_width = -1
         self._relayout_queued = False
@@ -367,6 +368,10 @@ class HomePage(QWidget):
     def update_stats(self, total: int, launches_today: int, total_launches: int) -> None:
         self._total_count = total
         running = self._running_count
+        signature = (total, launches_today, total_launches, running)
+        if signature == self._stats_signature:
+            return
+        self._stats_signature = signature
         self._stats_host.setVisible(total > 0 or total_launches > 0)
         self._stat_running.set_value(f"{running} из {total}")
         if total == 0:
@@ -379,7 +384,9 @@ class HomePage(QWidget):
         self._stat_launches.set_value(str(launches_today))
         self._stat_launches.set_sub(f"всего: {total_launches}")
         self._stop_all_btn.setVisible(running > 0)
-        self._stop_all_btn.setText(f"Выключить всё ({running})")
+        stop_text = f"Выключить всё ({running})"
+        if self._stop_all_btn.text() != stop_text:
+            self._stop_all_btn.setText(stop_text)
 
     # ---------- обновления ----------
     def show_update(self, info: dict[str, Any]) -> None:

@@ -75,6 +75,7 @@ class AppTile(QFrame):
         self._busy_mode: str | None = None
         self._info: dict[str, Any] = {"running": False}
         self._icon_key = ""
+        self._state_signature: tuple[Any, ...] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 13)
@@ -182,7 +183,16 @@ class AppTile(QFrame):
         self.update_state(self._app, self._info, mode, force=True)
 
     def update_state(self, app: dict[str, Any], info: dict[str, Any], busy: str | None = None, force: bool = False) -> None:
-        if app.get("id") != self._app.get("id") or app.get("name") != self._app.get("name") or app.get("path") != self._app.get("path"):
+        app_changed = (
+            app.get("id") != self._app.get("id")
+            or app.get("name") != self._app.get("name")
+            or app.get("path") != self._app.get("path")
+            or app.get("process") != self._app.get("process")
+            or app.get("category") != self._app.get("category")
+            or app.get("args") != self._app.get("args")
+            or app.get("autostart") != self._app.get("autostart")
+        )
+        if app_changed:
             self._app = dict(app)
             self._refresh_static()
         self._info = dict(info or {"running": False})
@@ -228,21 +238,32 @@ class AppTile(QFrame):
             checked = False
             enabled = True
 
-        self._pill.setText(pill_text)
+        signature = (visual, pill_text, pill_tone, detail, power_text, checked, enabled, missing)
+        if not force and signature == self._state_signature:
+            return
+        self._state_signature = signature
+
+        if self._pill.text() != pill_text:
+            self._pill.setText(pill_text)
         self._pill.set_tone(pill_tone)
-        self._detail.setFullText(detail)
-        self._power_label.setText(power_text)
-        self._switch.setEnabled(enabled)
+        if self._detail.fullText() != detail:
+            self._detail.setFullText(detail)
+        if self._power_label.text() != power_text:
+            self._power_label.setText(power_text)
+        if self._switch.isEnabled() != enabled:
+            self._switch.setEnabled(enabled)
         if self._switch.isChecked() != checked:
             self._switch.setChecked(checked)
         elif force:
             self._switch.set_checked_silent(checked)
 
-        if visual != self._visual_state or force:
+        state_changed = visual != self._visual_state or force
+        if state_changed:
             self._visual_state = visual
             self.setProperty("state", visual)
             repolish(self)
-        self._refresh_theme_dependent()
+        if state_changed or not self._power_label.styleSheet():
+            self._refresh_theme_dependent()
 
     # ---------- тема ----------
     def apply_theme(self, theme: dict[str, Any]) -> None:
@@ -250,15 +271,21 @@ class AppTile(QFrame):
         self._refresh_theme_dependent()
         self._switch.apply_theme(theme)
 
+    def _color_for_visual(self) -> str:
+        c = resolve_colors(self._theme)
+        if self._visual_state in ("missing", "busy"):
+            return c["warning"]
+        if self._visual_state == "running":
+            return c["accent"]
+        return c["text"]
+
     def _refresh_theme_dependent(self) -> None:
         if not self._theme:
             return
-        c = resolve_colors(self._theme)
-        running = self._visual_state == "running"
-        missing = self._visual_state == "missing"
-        busy = self._visual_state == "busy"
-        color = c["warning"] if missing or busy else (c["accent"] if running else c["text"])
-        self._power_label.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {color}; background: transparent;")
+        color = self._color_for_visual()
+        style = f"font-size: 13px; font-weight: 600; color: {color}; background: transparent;"
+        if self._power_label.styleSheet() != style:
+            self._power_label.setStyleSheet(style)
 
     # ---------- события ----------
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802

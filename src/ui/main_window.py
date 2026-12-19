@@ -133,6 +133,7 @@ class MainWindow(QMainWindow):
         self._update_auto_checked = False
 
         self._tracker = ProcessTracker()
+        self._tracker.prefetch_marks([str(a.get("id") or "") for a in self.config.apps()])
         self._busy: dict[str, str] = {}
         self._awaiting: dict[str, dict[str, Any]] = {}
         self._states: dict[str, dict[str, Any]] = {}

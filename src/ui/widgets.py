@@ -257,7 +257,10 @@ class NavButton(QAbstractButton):
         self.setAttribute(Qt.WA_Hover, True)
 
     def set_badge(self, text: str) -> None:
-        self._badge = str(text or "")
+        value = str(text or "")
+        if value == self._badge:
+            return
+        self._badge = value
         self.update()
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
@@ -334,6 +337,8 @@ class Pill(QLabel):
         self.set_tone(tone)
 
     def set_tone(self, tone: str) -> None:
+        if self.property("tone") == tone:
+            return
         self.setProperty("tone", tone)
         repolish(self)
 
@@ -358,10 +363,12 @@ class StatCard(QFrame):
         layout.addWidget(self._sub)
 
     def set_value(self, text: str) -> None:
-        self._value.setText(text)
+        if self._value.text() != text:
+            self._value.setText(text)
 
     def set_sub(self, text: str) -> None:
-        self._sub.setText(text)
+        if self._sub.text() != text:
+            self._sub.setText(text)
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         c = resolve_colors(theme)
