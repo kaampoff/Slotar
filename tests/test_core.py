@@ -23,7 +23,7 @@ if str(SRC) not in sys.path:
 _TMP = tempfile.mkdtemp(prefix="slotar-tests-")
 os.environ.setdefault("SLOTAR_DATA_DIR", _TMP)
 
-from core import autoclicker, autostart, backup, config as config_mod, diagnostics, logger as loglib, monitor, processes, scenarios, themes, updater  # noqa: E402
+from core import autoclicker, autostart, backup, catalog as catalog_core, config as config_mod, diagnostics, logger as loglib, monitor, processes, scenarios, themes, updater  # noqa: E402
 from core.config import ConfigStore, normalize_app, normalize_scenario, split_processes  # noqa: E402
 
 
@@ -181,7 +181,7 @@ class ConfigTests(unittest.TestCase):
     def test_config_survives_reload(self):
         self.store.update_settings(theme="aurora", animation_intensity=120)
         self.store.register_launches(3)
-        self.assertEqual(self.store.settings()["page_bindings"]["home"], "Ctrl+1")
+        self.assertEqual(self.store.settings()["page_bindings"]["main"], "Ctrl+1")
         self.assertEqual(self.store.settings()["sidebar_position"], "left")
         self.store.save()
         reloaded = ConfigStore(Path(self.tmp.name) / "config.json")
@@ -345,8 +345,8 @@ class AutoclickerAndEffectsTests(unittest.TestCase):
             self.assertEqual(s["tile_style"], "solid")
             self.assertEqual(s["tile_opacity"], 100)
             self.assertEqual(s["sidebar_position"], "left")
-            self.assertEqual(len(s["page_bindings"]), 7)
-            self.assertEqual(s["page_bindings"]["monitoring"], "Ctrl+6")
+            self.assertEqual(len(s["page_bindings"]), 6)
+            self.assertEqual(s["page_bindings"]["monitoring"], "Ctrl+3")
         finally:
             try:
                 store.path.unlink()
@@ -378,6 +378,32 @@ class AutoclickerAndEffectsTests(unittest.TestCase):
         self.assertGreater(len(snap["cpu_per_core"]), 0)
         self.assertGreater(snap["ram_total"], 0)
         self.assertIn("МБ", monitor.format_bytes(1024 * 1024))
+
+    def test_app_launches_are_counted_per_app(self):
+        path = Path(tempfile.gettempdir()) / f"slotar-launches-{os.getpid()}.json"
+        store = ConfigStore(path)
+        try:
+            store.register_launches(2, app_ids=["a", "b"])
+            store.register_launches(1, app_ids=["a"])
+            stats = store.stats()
+            self.assertEqual(stats["total_launches"], 3)
+            self.assertEqual(stats["app_launches"]["a"], 2)
+            self.assertEqual(stats["app_launches"]["b"], 1)
+        finally:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    def test_read_temperatures_from_sensors(self):
+        class Entry:
+            def __init__(self, current):
+                self.current = current
+
+        with mock.patch.object(monitor.psutil, "sensors_temperatures", return_value={"coretemp": [Entry(48), Entry(57)]}, create=True), \
+                mock.patch.object(monitor.os, "name", "posix"):
+            temps = monitor.read_temperatures()
+        self.assertEqual(temps, [{"name": "coretemp", "temp": 57.0}])
 
 
 class ProcessMonitoringTests(unittest.TestCase):
@@ -531,6 +557,81 @@ class ScenarioExecutionTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(result["launched"], [])
         self.assertEqual(result["executed"], 1)
+
+
+class CatalogTests(unittest.TestCase):
+    def test_builtin_catalog_matches_repository_file(self):
+        repo_data = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
+        builtin = catalog_core.normalize_catalog(catalog_core.BUILTIN_CATALOG)
+        remote = catalog_core.normalize_catalog(repo_data)
+        self.assertEqual(remote, builtin)
+        self.assertGreaterEqual(len(builtin["items"]), 10)
+        ids = [item["id"] for item in builtin["items"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for item in builtin["items"]:
+            self.assertTrue(item["name"])
+            self.assertTrue(item["url"].startswith("https://"))
+
+    def test_normalize_catalog_skips_bad_entries(self):
+        result = catalog_core.normalize_catalog(
+            {
+                "updated": "2026-12-20",
+                "items": [
+                    {"name": "Good App", "url": "javascript:alert(1)", "keywords": ["Good"]},
+                    {"name": "Good App", "url": "https://example.com"},
+                    {"name": "", "url": "https://example.org"},
+                    "bad",
+                ],
+            }
+        )
+        self.assertEqual(len(result["items"]), 1)
+        self.assertEqual(result["items"][0]["url"], "")
+        self.assertEqual(result["items"][0]["keywords"], ["Good"])
+
+    def test_new_items_computed_by_date(self):
+        from datetime import date
+
+        self.assertTrue(catalog_core.is_new_item({"added": "2026-12-18"}, date(2026, 12, 20)))
+        self.assertFalse(catalog_core.is_new_item({"added": "2026-09-10"}, date(2026, 12, 20)))
+        self.assertFalse(catalog_core.is_new_item({"added": "invalid"}, date(2026, 12, 20)))
+        self.assertFalse(catalog_core.is_new_item({}, date(2026, 12, 20)))
+
+    def test_fetch_catalog_uses_response_and_cache(self):
+        payload = json.dumps(
+            {
+                "updated": "2026-12-21",
+                "items": [{"id": "demo", "name": "Demo", "url": "https://example.com", "added": "2026-12-20"}],
+            }
+        ).encode("utf-8")
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "catalog.json"
+            with mock.patch.object(catalog_core, "catalog_cache_file", return_value=cache_file):
+                opened = []
+
+                def fake_open(request, timeout=0):
+                    opened.append((request.full_url, timeout))
+                    return Response()
+
+                catalog = catalog_core.fetch_catalog(timeout=3.0, opener=fake_open)
+                self.assertEqual(catalog["updated"], "2026-12-21")
+                self.assertEqual(catalog["items"][0]["name"], "Demo")
+                self.assertEqual(opened[0][0], catalog_core.CATALOG_URL)
+                self.assertEqual(opened[0][1], 3.0)
+                self.assertTrue(cache_file.exists())
+                with mock.patch.object(catalog_core, "cache_dir", return_value=Path(tmp)):
+                    loaded = catalog_core.load_cached_catalog()
+                self.assertEqual(loaded["items"][0]["name"], "Demo")
 
 
 class AutostartTests(unittest.TestCase):

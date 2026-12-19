@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import shutil
+import subprocess
 import time
 from typing import Any
 
@@ -153,6 +156,80 @@ def get_monitor_snapshot(force: bool = False) -> dict[str, Any]:
     _SNAPSHOT["ts"] = now
     _SNAPSHOT["data"] = data
     return data
+
+
+def read_temperatures() -> list[dict[str, Any]]:
+    """Best-effort чтение температур CPU/GPU; выполнять в фоновом потоке."""
+    result: list[dict[str, Any]] = []
+    try:
+        sensors = psutil.sensors_temperatures()
+    except Exception:
+        sensors = {}
+    if isinstance(sensors, dict):
+        for chip, entries in sensors.items():
+            best = None
+            for entry in entries or []:
+                current = getattr(entry, "current", None)
+                if current is None and isinstance(entry, (tuple, list)) and entry:
+                    current = entry[1] if len(entry) > 1 else None
+                if current is not None and (best is None or float(current) > float(best)):
+                    best = current
+            if best is not None:
+                result.append({"name": str(chip), "temp": round(float(best), 1)})
+    if os.name == "nt":
+        if not any("gpu" in item["name"].lower() for item in result):
+            nvidia = shutil.which("nvidia-smi")
+            if nvidia:
+                try:
+                    out = subprocess.run(
+                        [nvidia, "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if out.returncode == 0:
+                        temps = []
+                        for line in out.stdout.splitlines():
+                            line = line.strip()
+                            if line:
+                                try:
+                                    temps.append(float(line.replace(",", ".")))
+                                except ValueError:
+                                    continue
+                        if temps:
+                            result.append({"name": "GPU (NVIDIA)", "temp": round(max(temps), 1)})
+                except Exception:
+                    pass
+        if not any("cpu" in item["name"].lower() or "acpi" in item["name"].lower() or "thermal" in item["name"].lower() for item in result):
+            try:
+                out = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-Command",
+                        "(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | "
+                        "Select-Object -ExpandProperty CurrentTemperature) -join ','",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.5,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if out.returncode == 0 and out.stdout.strip():
+                    for index, raw in enumerate(out.stdout.strip().split(",")):
+                        raw = raw.strip()
+                        if not raw:
+                            continue
+                        try:
+                            celsius = float(raw) / 10.0 - 273.15
+                        except ValueError:
+                            continue
+                        if -20 <= celsius <= 150:
+                            result.append({"name": f"CPU (ACPI {index + 1})", "temp": round(celsius, 1)})
+            except Exception:
+                pass
+    return result
 
 
 def format_bytes(value: float, precision: int = 1) -> str:

@@ -7,7 +7,7 @@
     --autostart              тихий старт в трей + запуск отмеченных приложений/сценариев
     --register-autostart     создать задачу Планировщика Windows (вызывается установщиком)
     --unregister-autostart   удалить задачу Планировщика Windows
-    --self-test              проверить сканер библиотеки и выйти (код 0 — успех)
+    --self-test              проверить сканер библиотеки и выйти (код 0 - успех)
     --smoke-test [файл.png]  открыть окно, сохранить снимок и выйти (проверка сборки)
     --version                вывести версию
 """
@@ -56,7 +56,7 @@ def _handle_cli() -> int | None:
         except Exception as exc:  # pragma: no cover - используется при проверке сборки
             log.exception("SELF_TEST library failed: %s", exc)
             return 1
-        log.info("SELF_TEST library: найдено программ — %s", len(apps))
+        log.info("SELF_TEST library: найдено программ - %s", len(apps))
         return 0 if apps else 1
     return None
 
@@ -130,7 +130,7 @@ def main() -> int:
         try:
             box = QMessageBox()
             box.setIcon(QMessageBox.Critical)
-            box.setWindowTitle("Slotar — ошибка")
+            box.setWindowTitle("Slotar - ошибка")
             box.setText("В работе Slotar произошла ошибка.")
             box.setInformativeText(str(exc_value))
             box.setDetailedText("".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
@@ -143,7 +143,7 @@ def main() -> int:
     instance = SingleInstance(qt_app)
     desired_message = "autostart" if start_minimized else "show"
     if instance.notify_existing(desired_message):
-        log.info("Slotar уже запущен — передали сигнал «%s» первому экземпляру", desired_message)
+        log.info("Slotar уже запущен - передали сигнал «%s» первому экземпляру", desired_message)
         return 0
     if not instance.listen():
         log.warning("Не удалось занять локальный сокет; пробуем ещё раз передать сигнал существующему окну")
@@ -177,7 +177,7 @@ def main() -> int:
         gap = now - _beat["t"]
         _beat["t"] = now
         if gap > 4.0:
-            log.warning("Интерфейс не отвечал %.1f с — проверьте отчёт о зависании", gap)
+            log.warning("Интерфейс не отвечал %.1f с - проверьте отчёт о зависании", gap)
             loglib.note_ui_gap(gap)
         loglib.heartbeat("работа")
 

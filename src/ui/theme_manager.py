@@ -62,6 +62,17 @@ QWidget#Root[maximized="true"] { border: 0px; border-radius: 0px; }
 
 QFrame#TitleBar { background-color: $bg_soft; border: none; border-bottom: 1px solid $border; border-top-left-radius: 12px; border-top-right-radius: 12px; }
 QFrame#TitleBar[maximized="true"] { border-radius: 0px; }
+QWidget#BrowserTabBar { background-color: $bg; border-bottom: 1px solid $border; }
+QFrame#BrowserTab { background-color: $panel; border: 1px solid transparent; border-bottom: none; border-top-left-radius: 9px; border-top-right-radius: 9px; }
+QFrame#BrowserTab:hover { background-color: $panel_hover; }
+QFrame#BrowserTab[active="true"] { background-color: $accent_a16; border-color: $accent_a48; }
+QLabel#BrowserTabLabel { color: $text_muted; font-size: 12px; font-weight: 600; }
+QFrame#BrowserTab[active="true"] QLabel#BrowserTabLabel { color: $accent; }
+QPushButton#BrowserTabClose { background: transparent; border: none; border-radius: 6px; color: $text_dim; padding: 0px; font-size: 15px; }
+QPushButton#BrowserTabClose:hover { background-color: $danger_a24; color: $danger; }
+QPushButton#BrowserTabPlus { background-color: $panel; border: 1px solid $border; border-radius: 8px; color: $text_muted; font-size: 18px; font-weight: 600; padding: 0px; }
+QPushButton#BrowserTabPlus:hover { background-color: $panel_hover; border-color: $border_strong; color: $text; }
+QPushButton#BrowserTabPlus:disabled { color: $text_dim; }
 QFrame#Sidebar { background-color: $bg_soft; border: none; }
 QFrame#Sidebar[side="left"] { border-right: 1px solid $border; border-bottom-left-radius: 12px; }
 QFrame#Sidebar[side="left"][maximized="true"] { border-bottom-left-radius: 0px; }
@@ -111,6 +122,10 @@ QFrame#ScenarioCard[active="true"] { border-color: $success_a48; }
 QFrame#ThemeCard { background-color: $panel; border: 1px solid $border; border-radius: $radius_sm; }
 QFrame#ThemeCard:hover { border-color: $border_strong; }
 QFrame#ThemeCard[selected="true"] { border: 2px solid $accent; background-color: $panel_hover; }
+QFrame#MainMenuButton { background-color: $panel; border: 1px solid $border; border-radius: 16px; }
+QFrame#MainMenuButton:hover { background-color: $panel_hover; border-color: $accent_a48; }
+QFrame#CatalogCard { background-color: $panel; border: 1px solid $border; border-radius: $radius_sm; }
+QFrame#CatalogCard:hover { border-color: $border_strong; background-color: $panel_hover; }
 QFrame#LibraryRow { background-color: $panel; border: 1px solid $border; border-radius: $radius_sm; }
 QFrame#LibraryRow:hover { border-color: $border_strong; background-color: $panel_hover; }
 QFrame#ActionRow { background-color: $panel_alt; border: 1px solid $border; border-radius: $radius_sm; }

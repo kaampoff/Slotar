@@ -1,5 +1,5 @@
 ; Скрипт установщика Slotar (Inno Setup 6/7)
-; Программа ставится в %LOCALAPPDATA%\Programs\Slotar, данные — в %APPDATA%\Slotar.
+; Программа ставится в %LOCALAPPDATA%\Programs\Slotar, данные - в %APPDATA%\Slotar.
 
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
@@ -19,7 +19,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-AppComments=Пульт включения и выключения приложений
+AppComments=ХАБ приложений и игр для Windows: запуск, сценарии, библиотека, новинки, мониторинг и кастомизация
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -39,7 +39,7 @@ RestartApplications=no
 SetupLogging=yes
 VersionInfoVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
-VersionInfoDescription=Slotar - power console for your apps
+VersionInfoDescription=Slotar - app hub for Windows
 VersionInfoProductName=Slotar
 ShowLanguageDialog=no
 
@@ -61,9 +61,9 @@ Name: "{userappdata}\{#MyAppName}\updates"; Permissions: users-modify; Flags: un
 Source: "{#MyAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar — пульт управления приложениями"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar - ХАБ приложений и игр"
 Name: "{group}\Удалить {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar — пульт управления приложениями"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar - ХАБ приложений и игр"; Tasks: desktopicon
 
 [Run]
 ; Тихая регистрация задачи Планировщика Windows с наивысшими правами (без UAC при входе).

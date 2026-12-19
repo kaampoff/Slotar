@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -17,9 +18,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.monitor import format_bytes, get_monitor_snapshot
+from core.monitor import format_bytes, get_monitor_snapshot, read_temperatures
 from core.processes import format_uptime
 from ui.widgets import StatCard, hline
+
+
+class _TempBridge(QObject):
+    ready = Signal(list)
 
 
 class MonitoringPage(QWidget):
@@ -33,6 +38,12 @@ class MonitoringPage(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self.refresh)
+        self._temps_timer = QTimer(self)
+        self._temps_timer.setInterval(15000)
+        self._temps_timer.timeout.connect(self._request_temperatures)
+        self._temperature_loading = False
+        self._temp_bridge = _TempBridge(self)
+        self._temp_bridge.ready.connect(self._update_temperatures)
         self._last_snapshot: dict[str, Any] = {}
 
         root = QVBoxLayout(self)
@@ -57,6 +68,7 @@ class MonitoringPage(QWidget):
         self._build_summary(layout, host)
         self._build_cores(layout, host)
         self._build_memory(layout, host)
+        self._build_temperatures(layout, host)
         self._build_disks(layout, host)
         layout.addStretch(1)
         self._apply_theme_to_widgets()
@@ -125,7 +137,7 @@ class MonitoringPage(QWidget):
         card, box = self._make_card(parent, "Память")
         row = QHBoxLayout()
         row.setSpacing(10)
-        self._ram_label = QLabel("—", card)
+        self._ram_label = QLabel("-", card)
         self._ram_label.setStyleSheet("font-weight: 600;")
         self._ram_free_label = QLabel("", card)
         self._ram_free_label.setObjectName("Small")
@@ -140,7 +152,7 @@ class MonitoringPage(QWidget):
         box.addWidget(self._ram_bar)
         swap_row = QHBoxLayout()
         swap_row.setSpacing(10)
-        self._swap_label = QLabel("Подкачка: —", card)
+        self._swap_label = QLabel("Подкачка: -", card)
         self._swap_label.setObjectName("Small")
         self._swap_value = QLabel("", card)
         self._swap_value.setObjectName("Small")
@@ -153,6 +165,26 @@ class MonitoringPage(QWidget):
         self._swap_bar.setTextVisible(False)
         self._swap_bar.setFixedHeight(6)
         box.addWidget(self._swap_bar)
+        layout.addWidget(card)
+
+    def _build_temperatures(self, layout: QVBoxLayout, parent: QWidget) -> None:
+        card, box = self._make_card(parent, "Температуры")
+        hint = QLabel(
+            "Датчики температуры читаются в фоне. На Windows нужен доступ к ACPI/WMI или запущенный LibreHardwareMonitor; для видеокарт NVIDIA используется nvidia-smi.",
+            card,
+        )
+        hint.setObjectName("Small")
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+        self._temp_empty = QLabel("Данные о температуре пока не получены", card)
+        self._temp_empty.setObjectName("Small")
+        box.addWidget(self._temp_empty)
+        self._temps_host = QWidget(card)
+        self._temps_host.setObjectName("Transparent")
+        self._temps_layout = QVBoxLayout(self._temps_host)
+        self._temps_layout.setContentsMargins(0, 0, 0, 0)
+        self._temps_layout.setSpacing(8)
+        box.addWidget(self._temps_host)
         layout.addWidget(card)
 
     def _build_disks(self, layout: QVBoxLayout, parent: QWidget) -> None:
@@ -175,10 +207,66 @@ class MonitoringPage(QWidget):
         self.refresh(force=True)
         if not self._timer.isActive():
             self._timer.start()
+        if not self._temps_timer.isActive():
+            self._temps_timer.start()
+        self._request_temperatures()
 
     def hideEvent(self, event) -> None:  # noqa: N802
         super().hideEvent(event)
         self._timer.stop()
+        self._temps_timer.stop()
+
+    def _request_temperatures(self) -> None:
+        if self._temperature_loading:
+            return
+        self._temperature_loading = True
+        if not self._temps_host.isVisible():
+            self._temp_empty.setText("Чтение датчиков температуры…")
+            self._temp_empty.setVisible(True)
+
+        def worker() -> None:
+            try:
+                items = read_temperatures()
+            except Exception:
+                items = []
+            self._temp_bridge.ready.emit(items)
+
+        threading.Thread(target=worker, name="slotar-temperatures", daemon=True).start()
+
+    def _update_temperatures(self, items: Any) -> None:
+        self._temperature_loading = False
+        data = list(items or [])
+        while self._temps_layout.count():
+            item = self._temps_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        if not data:
+            self._temps_host.setVisible(False)
+            self._temp_empty.setText("Датчики температуры недоступны на этом ПК (нет доступа к ACPI/WMI или не найден nvidia-smi)")
+            self._temp_empty.setVisible(True)
+            return
+        self._temp_empty.setVisible(False)
+        self._temps_host.setVisible(True)
+        for entry in data:
+            name = str(entry.get("name") or "Датчик")
+            try:
+                temp = float(entry.get("temp") or 0.0)
+            except (TypeError, ValueError):
+                temp = 0.0
+            row_widget = QWidget(self._temps_host)
+            row_widget.setObjectName("Transparent")
+            row = QHBoxLayout(row_widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(10)
+            label = QLabel(name, row_widget)
+            label.setStyleSheet("font-weight: 600;")
+            row.addWidget(label, 1)
+            value = QLabel(f"{temp:.0f} °C", row_widget)
+            value.setObjectName("Small")
+            row.addWidget(value)
+            self._temps_layout.addWidget(row_widget)
 
     def refresh(self, force: bool = False) -> None:
         snapshot = get_monitor_snapshot(force=force)

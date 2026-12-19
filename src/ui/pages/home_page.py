@@ -1,4 +1,4 @@
-"""Главная страница: плитки приложений, поиск и короткая сводка."""
+"""Приложения: плитки, поиск и короткая сводка."""
 from __future__ import annotations
 
 import time
@@ -92,7 +92,7 @@ class HomePage(QWidget):
         # Заголовок и действия.
         header = QHBoxLayout()
         header.setSpacing(10)
-        self._title = QLabel("Главная", self._body)
+        self._title = QLabel("Приложения", self._body)
         self._title.setObjectName("H1")
         header.addWidget(self._title)
         header.addStretch(1)

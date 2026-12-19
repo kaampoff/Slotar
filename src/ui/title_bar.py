@@ -18,6 +18,7 @@ class AppTitleBar(QFrame):
     maximize_requested = Signal()
     close_requested = Signal()
     update_clicked = Signal()
+    settings_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -56,6 +57,9 @@ class AppTitleBar(QFrame):
 
         layout.addStretch(1)
 
+        self._settings_btn = IconButton("settings", "muted", 32, 16, "Настройки (Ctrl+,)", self, "WinBtn")
+        self._settings_btn.clicked.connect(self.settings_clicked.emit)
+        layout.addWidget(self._settings_btn)
         self._min_btn = IconButton("minimize", "muted", 32, 14, "Свернуть", self, "WinBtn")
         self._max_btn = IconButton("maximize", "muted", 32, 14, "Развернуть", self, "WinBtn")
         self._close_btn = IconButton("close", "muted", 32, 14, "Закрыть (свернуть в трей)", self, "WinClose")
@@ -84,6 +88,7 @@ class AppTitleBar(QFrame):
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         self._theme = theme
+        self._settings_btn.apply_theme(theme)
         self._min_btn.apply_theme(theme)
         self._max_btn.apply_theme(theme)
         self._close_btn.apply_theme(theme)

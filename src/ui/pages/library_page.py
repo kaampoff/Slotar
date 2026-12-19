@@ -239,6 +239,15 @@ class LibraryPage(QWidget):
         self._search.setFocus()
         self._search.selectAll()
 
+    def search_for(self, query: str) -> None:
+        text = str(query or "").strip()
+        self._search.setText(text)
+        self._search_query = text.lower()
+        self._query = self._search_query
+        self._limit = PAGE_SIZE
+        self._apply_search_now()
+        self.focus_search()
+
     def _filtered(self) -> list[dict[str, Any]]:
         if not self._query:
             return list(self._all)

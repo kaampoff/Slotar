@@ -120,7 +120,7 @@ def collect_report(config: Any = None) -> Path:
     now = datetime.now()
     target = folder / f"Slotar-diagnostics-{now.strftime('%Y%m%d-%H%M%S')}.zip"
     report_parts = [
-        f"{APP_NAME} {__version__} — диагностический отчёт",
+        f"{APP_NAME} {__version__} - диагностический отчёт",
         f"Создан: {now.strftime('%Y-%m-%d %H:%M:%S')}",
         f"Каталог данных: {data_dir()}",
         "",

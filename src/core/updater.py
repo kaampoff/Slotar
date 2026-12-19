@@ -155,7 +155,7 @@ def cleanup_updates(dest_dir: Path, keep_file: Path | None = None) -> int:
     """Удаляет накопившиеся установщики обновлений и временные файлы загрузки.
 
     keep_file позволяет оставить один файл (например, только что скачанный установщик).
-    Занятые системой файлы пропускаются без ошибки — их удалит следующий запуск.
+    Занятые системой файлы пропускаются без ошибки - их удалит следующий запуск.
     """
     folder = Path(dest_dir)
     if not folder.exists():
@@ -198,7 +198,7 @@ def download_update(
 ) -> Path:
     expected = str(info.get("sha256") or "").lower()
     if not re.fullmatch(r"[a-f0-9]{64}", expected):
-        raise UpdateError("В релизе нет контрольной суммы SHA-256 — автоустановка отключена для безопасности")
+        raise UpdateError("В релизе нет контрольной суммы SHA-256 - автоустановка отключена для безопасности")
     dest_dir.mkdir(parents=True, exist_ok=True)
     cleanup_updates(dest_dir)
     filename = f"SlotarSetup-{re.sub(r'[^0-9A-Za-z._-]', '', str(info.get('version') or 'update'))}.exe"

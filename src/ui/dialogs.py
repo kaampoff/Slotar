@@ -143,7 +143,7 @@ class AppEditorDialog(_BaseDialog):
         self._category.setEditable(True)
         self._category.addItems(APP_CATEGORIES)
         self._close_mode = QComboBox(self)
-        self._close_mode.addItem("Мягкое — рекомендуется", "soft")
+        self._close_mode.addItem("Мягкое - рекомендуется", "soft")
         self._close_mode.addItem("Принудительное", "force")
         grid.addWidget(self._category, 7, 0)
         grid.addWidget(self._close_mode, 7, 1)
@@ -363,7 +363,7 @@ class ScenarioEditorDialog(_BaseDialog):
         layout.addWidget(scroll)
         if not self._apps:
             self._add_action_btn.setEnabled(False)
-            empty_hint = QLabel("Сначала добавьте приложение на главной странице.", self)
+            empty_hint = QLabel("Сначала добавьте приложение на странице «Приложения».", self)
             empty_hint.setObjectName("FieldHint")
             empty_hint.setWordWrap(True)
             self._rows_layout.addWidget(empty_hint)

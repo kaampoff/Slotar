@@ -64,7 +64,7 @@ def resolve_shortcut(lnk_path: Path) -> tuple[str, str, str]:
         return "", "", ""
     # CoUninitialize намеренно не вызываем: pywin32 в некоторых сборках Python
     # печатает «Win32 exception occurred releasing IUnknown» при освобождении
-    # объектов WScript.Shell. Поток завершится — COM освободится сам.
+    # объектов WScript.Shell. Поток завершится - COM освободится сам.
 
 
 def _is_valid_exe(path: Path) -> bool:
@@ -288,7 +288,7 @@ def scan_installed_apps() -> list[dict[str, Any]]:
 
     seen: dict[str, dict[str, Any]] = {}
     for item in raw:
-        # Один и тот же exe может встречаться в меню «Пуск», реестре и папках установки —
+        # Один и тот же exe может встречаться в меню «Пуск», реестре и папках установки -
         # оставляем первое (обычно самое «человеческое») название.
         key = item["path"].lower()
         if key in seen:

@@ -115,9 +115,6 @@ class SettingsPage(QWidget):
 
         self._build_updates_card(content)
         self._build_behavior_card(content)
-        self._build_effects_card(content)
-        self._build_tile_card(content)
-        self._build_sidebar_card(content)
         self._build_data_card(content)
         self._build_bindings_card(content)
         self._build_backup_card(content)
@@ -224,7 +221,7 @@ class SettingsPage(QWidget):
             self._switch_row(
                 card,
                 "Проверять обновления при запуске",
-                "Показывать плашку обновления на главной.",
+                "Показывать плашку обновления в приложениях.",
                 self._auto_update_switch,
             )
         )
@@ -392,7 +389,7 @@ class SettingsPage(QWidget):
     def _build_tile_card(self, parent: QWidget) -> None:
         card, layout = self._make_card(parent, "Плитки приложений")
         desc = QLabel(
-            "Оформление карточек на главной: обычные, полупрозрачные или в стиле blur-стекла. "
+            "Оформление карточек приложений: обычные, полупрозрачные или в стиле blur-стекла. "
             "Прозрачность влияет на фон плиток и применяется сразу.",
             card,
         )
@@ -687,24 +684,6 @@ class SettingsPage(QWidget):
             self._notify_switch.set_checked_silent(bool(s.get("tray_notifications", True)))
             self._soft_close_switch.set_checked_silent(bool(s.get("soft_close", True)))
             self._auto_update_switch.set_checked_silent(bool(s.get("check_updates", True)))
-            self._animations_switch.set_checked_silent(bool(s.get("animation_enabled", False)))
-            self._snow_switch.set_checked_silent(bool(s.get("animation_snow", False)))
-            self._garland_switch.set_checked_silent(bool(s.get("animation_garland", False)))
-            self._transitions_switch.set_checked_silent(bool(s.get("animation_transitions", True)))
-            preset_id = str(s.get("animation_preset") or "static")
-            idx = self._preset_combo.findData(preset_id)
-            self._preset_combo.blockSignals(True)
-            self._preset_combo.setCurrentIndex(idx if idx >= 0 else 0)
-            self._preset_combo.blockSignals(False)
-            try:
-                intensity = int(s.get("animation_intensity") or 60)
-            except (TypeError, ValueError):
-                intensity = 60
-            intensity = max(0, min(100, intensity))
-            self._intensity_slider.blockSignals(True)
-            self._intensity_slider.setValue(intensity)
-            self._intensity_slider.blockSignals(False)
-            self._intensity_label.setText(f"{intensity}%")
             self._hotkey_timer.stop()
             hotkey = str(s.get("autoclicker_hotkey") or "")
             self._hotkey_edit.blockSignals(True)
@@ -720,45 +699,6 @@ class SettingsPage(QWidget):
                 edit.blockSignals(False)
             scenario_hotkeys = {str(k): str(v) for k, v in (s.get("scenario_hotkeys") or {}).items()}
             self._rebuild_scenario_binding_rows(scenario_hotkeys)
-
-            style = str(s.get("tile_style") or "solid")
-            idx = self._tile_style_combo.findData(style)
-            self._tile_style_combo.blockSignals(True)
-            self._tile_style_combo.setCurrentIndex(idx if idx >= 0 else 0)
-            self._tile_style_combo.blockSignals(False)
-            try:
-                opacity = max(20, min(100, int(s.get("tile_opacity") or 100)))
-            except (TypeError, ValueError):
-                opacity = 100
-            self._tile_opacity_slider.blockSignals(True)
-            self._tile_opacity_slider.setValue(opacity)
-            self._tile_opacity_slider.blockSignals(False)
-            self._tile_opacity_label.setText(f"{opacity}%")
-
-            pos = str(s.get("sidebar_position") or "left")
-            idx = self._sidebar_pos_combo.findData(pos)
-            self._sidebar_pos_combo.blockSignals(True)
-            self._sidebar_pos_combo.setCurrentIndex(idx if idx >= 0 else 0)
-            self._sidebar_pos_combo.blockSignals(False)
-            try:
-                width = max(180, min(320, int(s.get("sidebar_width") or 224)))
-            except (TypeError, ValueError):
-                width = 224
-            self._sidebar_width_slider.blockSignals(True)
-            self._sidebar_width_slider.setValue(width)
-            self._sidebar_width_slider.blockSignals(False)
-            self._sidebar_width_label.setText(f"{width} px")
-            self._sidebar_width_slider.setEnabled(pos in ("left", "right"))
-            self._sidebar_discord_switch.set_checked_silent(bool(s.get("sidebar_show_discord", True)))
-            self._sidebar_version_switch.set_checked_silent(bool(s.get("sidebar_show_version", True)))
-            raw_order = s.get("sidebar_order")
-            order = [str(x) for x in raw_order] if isinstance(raw_order, list) else []
-            order = [pid for pid in order if pid in PAGE_IDS]
-            for pid in PAGE_IDS:
-                if pid not in order:
-                    order.append(pid)
-            self._sidebar_order = order
-            self._rebuild_sidebar_order_rows()
         finally:
             self._refreshing = False
 
@@ -785,7 +725,7 @@ class SettingsPage(QWidget):
         shortcuts = [
             ("Ctrl + 1…6", "Разделы"),
             ("Ctrl + N", "Новое приложение"),
-            ("Ctrl + F", "Поиск на главной"),
+            ("Ctrl + F", "Поиск в приложениях"),
             ("Ctrl + K", "Поиск в библиотеке"),
             ("F5", "Проверить обновления"),
             ("Esc", "Сбросить фильтр"),
@@ -818,7 +758,7 @@ class SettingsPage(QWidget):
         hotkey_title = QLabel("Автокликер: запуск и остановка", hotkey_row)
         hotkey_title.setStyleSheet("font-weight: 600;")
         hotkey_text.addWidget(hotkey_title)
-        hotkey_hint = QLabel("Нажмите сочетание клавиш (например, F6 или Ctrl+Alt+K). Пусто — без горячей клавиши.", hotkey_row)
+        hotkey_hint = QLabel("Нажмите сочетание клавиш (например, F6 или Ctrl+Alt+K). Пусто - без горячей клавиши.", hotkey_row)
         hotkey_hint.setObjectName("Small")
         hotkey_hint.setWordWrap(True)
         hotkey_text.addWidget(hotkey_hint)
@@ -847,12 +787,11 @@ class SettingsPage(QWidget):
         desc.setWordWrap(True)
         layout.addWidget(desc)
         page_titles = {
-            "home": "Главная",
-            "scenarios": "Сценарии",
-            "library": "Библиотека",
-            "themes": "Темы",
-            "autoclicker": "Автокликер",
+            "main": "Главная",
+            "applications": "Приложения",
             "monitoring": "Мониторинг",
+            "customization": "Кастомизация",
+            "hub": "ХАБ",
             "settings": "Настройки",
         }
         for pid in PAGE_IDS:
@@ -988,7 +927,7 @@ class SettingsPage(QWidget):
         self._scenario_binding_edits = {}
         scenarios = list(self.config.scenarios())
         if not scenarios:
-            empty = QLabel("Сценариев пока нет — создайте сценарий, чтобы назначить ему клавишу.", self._scenario_bindings_host)
+            empty = QLabel("Сценариев пока нет - создайте сценарий, чтобы назначить ему клавишу.", self._scenario_bindings_host)
             empty.setObjectName("Small")
             empty.setWordWrap(True)
             self._scenario_bindings_layout.addWidget(empty)

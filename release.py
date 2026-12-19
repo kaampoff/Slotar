@@ -2,16 +2,16 @@
 
 Что делает скрипт:
   1. Проверяет git, GitHub CLI (gh), вход в аккаунт и Inno Setup.
-  2. Определяет версию: если текущая уже выпущена — увеличивает патч (или minor/major из аргумента).
+  2. Определяет версию: если текущая уже выпущена - увеличивает патч (или minor/major из аргумента).
   3. Собирает Slotar.exe и установщик SlotarSetup.exe.
   4. Считает SHA-256 установщика и добавляет его в описание релиза (нужно для автообновления).
   5. Делает коммит, пуш, тег, создаёт (или обновляет) GitHub Release с вложением SlotarSetup.exe.
 
 Использование:
-    release.bat                — выпустить патч-обновление (1.0.0 → 1.0.1)
-    release.bat minor          — минорное обновление (1.0.1 → 1.1.0)
-    release.bat major          — мажорное обновление
-    release.bat 1.5.0          — выпустить конкретную версию
+    release.bat                - выпустить патч-обновление (1.0.0 → 1.0.1)
+    release.bat minor          - минорное обновление (1.0.1 → 1.1.0)
+    release.bat major          - мажорное обновление
+    release.bat 1.5.0          - выпустить конкретную версию
 """
 from __future__ import annotations
 
@@ -151,12 +151,12 @@ def repo_exists(gh: str, slug: str) -> bool:
 
 
 def create_repo(gh: str, slug: str) -> None:
-    log(f"Репозиторий {slug} не найден — создаю публичный репозиторий на GitHub...")
+    log(f"Репозиторий {slug} не найден - создаю публичный репозиторий на GitHub...")
     run(
         [
             gh, "repo", "create", slug,
             "--public",
-            "--description", "Slotar — пульт включения и выключения приложений для Windows",
+            "--description", "Slotar - ХАБ приложений и игр для Windows: запуск, сценарии, библиотека, новинки, мониторинг и кастомизация",
         ]
     )
     log(f"Репозиторий создан: https://github.com/{slug}")
@@ -206,7 +206,7 @@ def push_with_retry(git: str, gh: str, args: list[str]) -> None:
     result = run([git, *args], check=False)
     if result.returncode == 0:
         return
-    log("Пуш не удался — пробую настроить git для gh и повторить...")
+    log("Пуш не удался - пробую настроить git для gh и повторить...")
     run([gh, "auth", "setup-git"], check=False)
     run([git, *args])
 
@@ -315,7 +315,7 @@ def release() -> int:
 
     ensure_git_repo(git, gh)
 
-    # Определяем репозиторий: приоритет у remote origin, иначе — GITHUB_REPO из version.py.
+    # Определяем репозиторий: приоритет у remote origin, иначе - GITHUB_REPO из version.py.
     code, out = run_capture([git, "remote", "get-url", "origin"])
     configured_version, configured_repo = read_version_file()
     if code == 0 and out.strip():
@@ -328,7 +328,7 @@ def release() -> int:
             login = gh_auth_login(gh)
             slug = f"{login}/{APP_NAME}"
     if configured_repo != slug:
-        log(f"GITHUB_REPO в version.py обновлён: {configured_repo or '—'} → {slug}")
+        log(f"GITHUB_REPO в version.py обновлён: {configured_repo or '-'} → {slug}")
         write_version_file(configured_version, repo=slug)
 
     repo_exists_flag = repo_exists(gh, slug)
@@ -376,7 +376,7 @@ def release() -> int:
     run([git, "add", "-A"])
     commit = run([git, "commit", "-m", f"release: {APP_NAME} {new_version}"], check=False)
     if commit.returncode != 0:
-        log("Новых изменений для коммита нет — публикую текущий HEAD.")
+        log("Новых изменений для коммита нет - публикую текущий HEAD.")
     # Заметки собираем после коммита, чтобы в авто-заметки попали и изменения этого релиза.
     notes = resolve_notes(git, new_version, state)
 
@@ -401,7 +401,7 @@ def release() -> int:
     notes_path.write_text(body, encoding="utf-8")
 
     if existing_release:
-        log(f"Релиз {tag} уже существует — обновляю описание и перезаливая установщик.")
+        log(f"Релиз {tag} уже существует - обновляю описание и перезаливая установщик.")
         run([gh, "release", "upload", tag, str(INSTALLER), "--repo", slug, "--clobber"])
         run([gh, "release", "edit", tag, "--repo", slug, "--title", f"{APP_NAME} {new_version}", "--notes-file", str(notes_path)])
     else:

@@ -48,13 +48,17 @@ from core.themes import resolve_colors
 from core.version import APP_NAME, DISCORD_URL, GITHUB_REPO, __version__
 from ui.dialogs import AppEditorDialog, ScenarioEditorDialog
 from ui.effects import AnimatedBackground, EffectsOverlay
+from ui.pages.applications_page import ApplicationsPage, HubPage
 from ui.pages.autoclicker_page import AutoclickerPage
+from ui.pages.catalog_page import CatalogPage
+from ui.pages.customization_page import CustomizationPage
 from ui.pages.home_page import HomePage
 from ui.pages.library_page import LibraryPage, guess_category
+from ui.pages.main_menu_page import MainMenuPage
 from ui.pages.monitoring_page import MonitoringPage
 from ui.pages.scenarios_page import ScenariosPage
 from ui.pages.settings_page import SettingsPage
-from ui.pages.themes_page import ThemesPage
+from ui.tab_bar import BrowserTabBar
 from ui.theme_manager import apply_theme_to_app, apply_theme_tree, init_fonts, repolish
 from ui.title_bar import AppTitleBar
 from ui.update_manager import UpdateManager
@@ -163,6 +167,17 @@ class MainWindow(QMainWindow):
         self._transition_anim: QPropertyAnimation | None = None
         self._page_shortcuts: list[QShortcut] = []
         self._scenario_hotkeys: dict[str, GlobalHotkey] = {}
+        self._page_titles = {
+            "main": "Главная",
+            "applications": "Приложения",
+            "monitoring": "Мониторинг",
+            "customization": "Кастомизация",
+            "hub": "ХАБ",
+            "settings": "Настройки",
+        }
+        self._page_index = {pid: index for index, pid in enumerate(PAGE_IDS)}
+        self._open_tabs: list[str] = ["main"]
+        self._active_tab_key = "main"
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
@@ -237,23 +252,36 @@ class MainWindow(QMainWindow):
         self._side_layout.addWidget(self._nav_caption)
         self._side_layout.addSpacing(2)
 
-        self._stack = QStackedWidget(body)
-        self._stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
+        self._content_host = QWidget(body)
+        self._content_host.setObjectName("Transparent")
+        self._content_layout = QVBoxLayout(self._content_host)
+        self._content_layout.setContentsMargins(0, 0, 0, 0)
+        self._content_layout.setSpacing(0)
+        self._tab_bar = BrowserTabBar(self._content_host)
+        self._content_layout.addWidget(self._tab_bar)
 
-        self.home_page = HomePage(self.config, self._stack)
-        self.scenarios_page = ScenariosPage(self.config, self._stack)
-        self.library_page = LibraryPage(self.config, self._stack, autoload=False)
-        self.themes_page = ThemesPage(self.theme["id"], self._stack)
-        self.autoclicker_page = AutoclickerPage(self.config, self._stack)
-        self.monitoring_page = MonitoringPage(self.config, self._stack)
-        self.settings_page = SettingsPage(self.config, self._stack)
+        self._stack = QStackedWidget(self._content_host)
+        self._stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
+        self._content_layout.addWidget(self._stack, 1)
+
+        self.home_page = HomePage(self.config)
+        self.scenarios_page = ScenariosPage(self.config)
+        self.library_page = LibraryPage(self.config, autoload=False)
+        self.autoclicker_page = AutoclickerPage(self.config)
+        self.monitoring_page = MonitoringPage(self.config)
+        self.settings_page = SettingsPage(self.config)
+        self.main_menu_page = MainMenuPage(self.config)
+        self.applications_page = ApplicationsPage(self.home_page, self.autoclicker_page)
+        self.customization_page = CustomizationPage(self.config, self.theme["id"])
+        self.catalog_page = CatalogPage(self.config)
+        self.themes_page = self.customization_page.themes_page
+        self.hub_page = HubPage(self.scenarios_page, self.library_page, self.catalog_page)
         self._pages = [
-            self.home_page,
-            self.scenarios_page,
-            self.library_page,
-            self.themes_page,
-            self.autoclicker_page,
+            self.main_menu_page,
+            self.applications_page,
             self.monitoring_page,
+            self.customization_page,
+            self.hub_page,
             self.settings_page,
         ]
         for page in self._pages:
@@ -269,13 +297,12 @@ class MainWindow(QMainWindow):
         self._nav_buttons: list[NavButton] = []
         self._nav_map: dict[str, NavButton] = {}
         nav_defs = [
-            ("home", "Главная", "Ctrl+1", "library"),
-            ("scenarios", "Сценарии", "Ctrl+2", "scenarios"),
-            ("library", "Библиотека", "Ctrl+3", "library"),
-            ("themes", "Темы", "Ctrl+4", "themes"),
-            ("autoclicker", "Автокликер", "Ctrl+5", "clock"),
-            ("monitoring", "Мониторинг", "Ctrl+6", "cpu"),
-            ("settings", "Настройки", "Ctrl+7", "settings"),
+            ("main", "Главная", "Ctrl+1", "home"),
+            ("applications", "Приложения", "Ctrl+2", "apps"),
+            ("monitoring", "Мониторинг", "Ctrl+3", "cpu"),
+            ("customization", "Кастомизация", "Ctrl+4", "palette"),
+            ("hub", "ХАБ", "Ctrl+5", "bolt"),
+            ("settings", "Настройки", "Ctrl+6", "settings"),
         ]
         for index, (key, text, hint, icon_name) in enumerate(nav_defs):
             btn = NavButton(icon_name, text, hint, self._nav_host)
@@ -284,6 +311,7 @@ class MainWindow(QMainWindow):
             self._nav_buttons.append(btn)
             self._nav_map[key] = btn
         self._nav_buttons[0].setChecked(True)
+        self._tab_bar.set_tabs(list(self._open_tabs), self._active_tab_key, self._page_titles)
         self._side_layout.addStretch(1)
 
         self._discord_btn = QPushButton("Discord", self._sidebar)
@@ -314,10 +342,20 @@ class MainWindow(QMainWindow):
         self._titlebar.minimize_requested.connect(self.showMinimized)
         self._titlebar.maximize_requested.connect(self._toggle_maximize)
         self._titlebar.close_requested.connect(self.close)
-        self._titlebar.update_clicked.connect(lambda: self.go_to(6))
+        self._titlebar.settings_clicked.connect(self._open_settings)
+        self._titlebar.update_clicked.connect(self._open_settings)
+
+        self._tab_bar.tab_selected.connect(self._select_tab)
+        self._tab_bar.tab_closed.connect(self._close_tab)
+        self._tab_bar.add_requested.connect(self._show_add_tab_menu)
+
+        self.main_menu_page.navigate_requested.connect(self._open_page_by_key)
+        self.main_menu_page.run_scenario_requested.connect(self._run_scenario)
+        self.main_menu_page.stop_scenario_requested.connect(self._stop_scenario)
+        self.main_menu_page.toggle_app_requested.connect(self._on_toggle_app)
 
         self.home_page.add_app_requested.connect(self._on_add_app)
-        self.home_page.open_library_requested.connect(lambda: self.go_to(2))
+        self.home_page.open_library_requested.connect(self._on_open_library)
         self.home_page.toggle_app_requested.connect(self._on_toggle_app)
         self.home_page.edit_app_requested.connect(self._on_edit_app)
         self.home_page.remove_app_requested.connect(self._on_remove_app)
@@ -338,8 +376,14 @@ class MainWindow(QMainWindow):
         self.library_page.add_requested.connect(self._on_library_add)
         self.library_page.manual_add_requested.connect(self._on_add_app)
 
-        self.themes_page.apply_requested.connect(self._apply_theme_by_id)
-        self.themes_page.notify.connect(self.show_toast)
+        self.catalog_page.search_requested.connect(self._on_catalog_search)
+        self.catalog_page.notify.connect(self.show_toast)
+
+        self.customization_page.apply_requested.connect(self._apply_theme_by_id)
+        self.customization_page.notify.connect(self.show_toast)
+        self.customization_page.effects_changed.connect(self._apply_effects_settings)
+        self.customization_page.tile_appearance_changed.connect(self._apply_tile_appearance)
+        self.customization_page.sidebar_changed.connect(self._apply_sidebar_settings)
 
         self.settings_page.update_check_requested.connect(self._on_manual_update_check)
         self.settings_page.update_install_requested.connect(self._on_update_install)
@@ -347,13 +391,10 @@ class MainWindow(QMainWindow):
         self.settings_page.autoclicker_hotkey_changed.connect(self._on_autoclicker_hotkey_changed)
         self.settings_page.page_bindings_changed.connect(self._on_page_bindings_changed)
         self.settings_page.scenario_hotkeys_changed.connect(self._on_scenario_hotkeys_changed)
-        self.settings_page.tile_appearance_changed.connect(self._apply_tile_appearance)
-        self.settings_page.sidebar_changed.connect(self._apply_sidebar_settings)
-        self.settings_page.effects_changed.connect(self._apply_effects_settings)
         self.settings_page.notify.connect(self.show_toast)
 
         self.autoclicker_page.notify.connect(self.show_toast)
-        self.autoclicker_page.open_settings_requested.connect(lambda: self.go_to(6))
+        self.autoclicker_page.open_settings_requested.connect(self._open_settings)
         self.scenario_hotkey_triggered.connect(self._run_scenario)
 
         self.app_op_finished.connect(self._on_app_op_finished)
@@ -368,6 +409,7 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence("Ctrl+N"), self, activated=self._on_add_app),
             QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_home_search),
             QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_library_search),
+            QShortcut(QKeySequence("Ctrl+,"), self, activated=self._open_settings),
             QShortcut(QKeySequence("F5"), self, activated=self._on_f5),
             QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_escape),
         ]
@@ -440,6 +482,18 @@ class MainWindow(QMainWindow):
     # ======================================================================
     def go_to(self, index: int) -> None:
         index = max(0, min(len(self._pages) - 1, int(index)))
+        key = PAGE_IDS[index] if index < len(PAGE_IDS) else "main"
+        self._open_page_by_key(key)
+
+    def _open_page_by_key(self, key: str) -> None:
+        key = str(key or "main")
+        if key not in self._page_index:
+            key = "main"
+        index = self._page_index[key]
+        if key not in self._open_tabs:
+            self._open_tabs.append(key)
+        self._active_tab_key = key
+        self._tab_bar.set_tabs(list(self._open_tabs), key, self._page_titles)
         previous = self._stack.currentWidget()
         self._stack.setCurrentIndex(index)
         page = self._pages[index]
@@ -447,28 +501,74 @@ class MainWindow(QMainWindow):
             self._animate_page(page)
         for i, btn in enumerate(self._nav_buttons):
             btn.setChecked(i == index)
-        if self._pages[index] is self.settings_page:
+        if page is self.settings_page:
             self.settings_page.refresh_from_config()
-        elif self._pages[index] is self.themes_page:
-            self.themes_page.set_active_theme(self.theme["id"])
-        elif self._pages[index] is self.library_page:
-            self.library_page.ensure_loaded()
-            self.library_page.on_library_changed()
+        elif page is self.customization_page:
+            self.customization_page.refresh_from_config()
+            self.customization_page.set_active_theme(self.theme["id"])
+        elif page is self.main_menu_page:
+            self._refresh_main_menu()
+
+    def _select_tab(self, key: str) -> None:
+        if key in self._open_tabs and key != self._active_tab_key:
+            self._open_page_by_key(key)
+
+    def _close_tab(self, key: str) -> None:
+        if key not in self._open_tabs:
+            return
+        index = self._open_tabs.index(key)
+        was_active = key == self._active_tab_key
+        self._open_tabs.pop(index)
+        if not was_active:
+            self._tab_bar.set_tabs(list(self._open_tabs), self._active_tab_key, self._page_titles)
+            return
+        if not self._open_tabs:
+            self._open_page_by_key("main")
+            return
+        next_index = min(index, len(self._open_tabs) - 1)
+        self._open_page_by_key(self._open_tabs[next_index])
+
+    def _show_add_tab_menu(self) -> None:
+        menu = QMenu(self)
+        for key in PAGE_IDS:
+            title = self._page_titles.get(key, key)
+            if key in self._open_tabs:
+                title = f"• {title}"
+            action = QAction(title, menu)
+            action.triggered.connect(lambda _=False, k=key: self._open_page_by_key(k))
+            menu.addAction(action)
+        menu.exec(self._tab_bar.plus_global_pos())
+
+    def _open_settings(self) -> None:
+        self._open_page_by_key("settings")
+
+    def _on_open_library(self) -> None:
+        self._open_page_by_key("hub")
+        self.hub_page.show_library()
+        self.library_page.ensure_loaded()
+        self.library_page.on_library_changed()
+
+    def _on_catalog_search(self, query: str) -> None:
+        self._open_page_by_key("hub")
+        self.hub_page.show_library()
+        self.library_page.ensure_loaded()
+        self.library_page.search_for(query)
 
     def _focus_home_search(self) -> None:
-        self.go_to(0)
+        self._open_page_by_key("applications")
+        self.applications_page.show_apps()
         self.home_page.focus_search()
 
     def _focus_library_search(self) -> None:
-        self.go_to(2)
+        self._on_open_library()
         self.library_page.focus_search()
 
     def _on_f5(self) -> None:
-        self.go_to(6)
+        self._open_settings()
         self.update_manager.check(manual=True)
 
     def _on_escape(self) -> None:
-        if self._stack.currentIndex() == 0:
+        if self._stack.currentWidget() is self.applications_page and self.applications_page.stack.currentWidget() is self.home_page:
             self.home_page.reset_filter()
 
     # ======================================================================
@@ -480,7 +580,7 @@ class MainWindow(QMainWindow):
             self._tray = None
             return
         tray = QSystemTrayIcon(app_icon(), self)
-        tray.setToolTip(f"{APP_NAME} — {__version__}")
+        tray.setToolTip(f"{APP_NAME} - {__version__}")
         menu = QMenu(self)
 
         open_action = QAction("Открыть Slotar", menu)
@@ -562,7 +662,7 @@ class MainWindow(QMainWindow):
             self.show_toast(f"Не удалось изменить автозапуск: {message}", "error", 5000)
 
     def _on_tray_check_updates(self) -> None:
-        self.go_to(6)
+        self._open_settings()
         self.show_window()
         self.update_manager.check(manual=True)
 
@@ -598,7 +698,7 @@ class MainWindow(QMainWindow):
         self.update_manager.check(manual=True)
 
     def _on_update_install(self) -> None:
-        self.go_to(6)
+        self._open_settings()
         info = self.update_manager.info or self._last_update_info
         if self.update_manager.state == "available" or (self.update_manager.state == "error" and info):
             self.update_manager.install()
@@ -685,6 +785,8 @@ class MainWindow(QMainWindow):
         self._titlebar.apply_theme(self.theme)
         apply_theme_tree(self._root, self.theme)
         self.themes_page.set_active_theme(self.theme["id"])
+        self.main_menu_page.apply_theme(self.theme)
+        repolish(self._tab_bar)
         self._position_overlays()
         if hasattr(self, "_bg_effects"):
             self._bg_effects.set_theme(self.theme)
@@ -711,6 +813,7 @@ class MainWindow(QMainWindow):
         self._apply_page_bindings()
         self._refresh_views()
         self.settings_page.refresh_from_config()
+        self.customization_page.refresh_from_config()
         self.autoclicker_page.reload_from_config()
         self._apply_scenario_hotkeys()
         self._tick()
@@ -731,9 +834,12 @@ class MainWindow(QMainWindow):
                 int(stats.get("total_launches") or 0),
             )
 
-            self._nav_buttons[0].set_badge(str(self._running_count) if self._running_count else "")
+            self._nav_buttons[self._page_index["main"]].set_badge("")
+            self._nav_buttons[self._page_index["applications"]].set_badge(
+                str(self._running_count) if self._running_count else ""
+            )
             scenario_badge = len(self._scenario_active) + len(self._scenario_running)
-            self._nav_buttons[1].set_badge(str(scenario_badge) if scenario_badge else "")
+            self._nav_buttons[self._page_index["hub"]].set_badge(str(scenario_badge) if scenario_badge else "")
             self._update_tray()
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -780,6 +886,26 @@ class MainWindow(QMainWindow):
         self._states = states
         self.home_page.update_states(states)
         self._running_count = sum(1 for st in states.values() if st.get("running"))
+        self._refresh_main_menu()
+
+    def _refresh_main_menu(self) -> None:
+        scenarios = self.config.scenarios()
+        apps = self.config.apps()
+        stats = self.config.stats()
+        raw_launches = stats.get("app_launches")
+        app_launches = raw_launches if isinstance(raw_launches, dict) else {}
+        scenario_states: dict[str, str] = {}
+        for scenario in scenarios:
+            sid = str(scenario.get("id") or "")
+            if sid in self._scenario_active:
+                scenario_states[sid] = "active"
+            elif sid in self._scenario_stopping:
+                scenario_states[sid] = "stopping"
+            elif sid in self._scenario_running:
+                scenario_states[sid] = "running"
+            else:
+                scenario_states[sid] = "idle"
+        self.main_menu_page.refresh(scenarios, scenario_states, apps, app_launches, self._states)
 
     # ======================================================================
     # Приложения: добавление, изменение, удаление, ВКЛ/ВЫКЛ
@@ -808,21 +934,22 @@ class MainWindow(QMainWindow):
         data = dialog.result_data()
         existing = self.config.find_app_by_path(data["path"])
         if existing is not None:
-            self.show_toast(f"«{existing.get('name')}» уже есть на главной", "info")
+            self.show_toast(f"«{existing.get('name')}» уже есть в приложениях", "info")
             return
         name = data.pop("name", "Приложение")
         data["name"] = name
         data.pop("id", None)
         app = self.config.add_app(data)
         self._refresh_views()
-        self.go_to(0)
-        self.show_toast(f"«{app['name']}» добавлен на главную", "success")
+        self._open_page_by_key("applications")
+        self.applications_page.show_apps()
+        self.show_toast(f"«{app['name']}» добавлен в приложения", "success")
 
     def _on_library_add(self, entry: dict[str, Any]) -> None:
         path = str(entry.get("path") or "")
         existing = self.config.find_app_by_path(path)
         if existing is not None:
-            self.show_toast(f"«{existing.get('name')}» уже есть на главной", "info")
+            self.show_toast(f"«{existing.get('name')}» уже есть в приложениях", "info")
             self.library_page.on_library_changed()
             return
         data = {
@@ -837,7 +964,7 @@ class MainWindow(QMainWindow):
         }
         app = self.config.add_app(data)
         self._refresh_views()
-        self.show_toast(f"«{app['name']}» добавлен на главную", "success")
+        self.show_toast(f"«{app['name']}» добавлен в приложения", "success")
 
     def _on_edit_app(self, app_id: str) -> None:
         if app_id in self._busy or app_id in self._awaiting:
@@ -864,7 +991,7 @@ class MainWindow(QMainWindow):
         if app is None:
             return
         used = sum(1 for s in self.config.scenarios() if any(a.get("app_id") == app_id for a in s.get("actions", [])))
-        message = f"Плитка «{app.get('name')}» будет удалена с главной."
+        message = f"Плитка «{app.get('name')}» будет удалена из приложений."
         if used:
             message += f"\nОна также исчезнет из действий сценариев (затронуто сценариев: {used}). Сами сценарии останутся."
         if not confirm(self, "Удалить плитку?", message, confirm_text="Удалить плитку", danger=True):
@@ -878,7 +1005,7 @@ class MainWindow(QMainWindow):
             self._busy.pop(app_id, None)
             self._awaiting.pop(app_id, None)
             self._refresh_views()
-            self.show_toast(f"«{app.get('name')}» удалён с главной", "info")
+            self.show_toast(f"«{app.get('name')}» удалён из приложений", "info")
 
     def _on_open_folder(self, app_id: str) -> None:
         app = self.config.get_app(app_id)
@@ -1048,21 +1175,21 @@ class MainWindow(QMainWindow):
                 self._body_grid.setRowStretch(row, 0)
             if pos == "left":
                 self._body_grid.addWidget(self._sidebar, 0, 0)
-                self._body_grid.addWidget(self._stack, 0, 1)
+                self._body_grid.addWidget(self._content_host, 0, 1)
                 self._body_grid.setColumnStretch(1, 1)
                 self._body_grid.setRowStretch(0, 1)
             elif pos == "right":
-                self._body_grid.addWidget(self._stack, 0, 0)
+                self._body_grid.addWidget(self._content_host, 0, 0)
                 self._body_grid.addWidget(self._sidebar, 0, 1)
                 self._body_grid.setColumnStretch(0, 1)
                 self._body_grid.setRowStretch(0, 1)
             elif pos == "top":
                 self._body_grid.addWidget(self._sidebar, 0, 0)
-                self._body_grid.addWidget(self._stack, 1, 0)
+                self._body_grid.addWidget(self._content_host, 1, 0)
                 self._body_grid.setColumnStretch(0, 1)
                 self._body_grid.setRowStretch(1, 1)
             else:
-                self._body_grid.addWidget(self._stack, 0, 0)
+                self._body_grid.addWidget(self._content_host, 0, 0)
                 self._body_grid.addWidget(self._sidebar, 1, 0)
                 self._body_grid.setColumnStretch(0, 1)
                 self._body_grid.setRowStretch(0, 1)
@@ -1150,7 +1277,7 @@ class MainWindow(QMainWindow):
             log.error("%s «%s»: ошибка (%.0f мс): %s", "Закрытие" if action == "close" else "Запуск", name, elapsed_ms, message)
         if action == "launch":
             if ok:
-                self.config.register_launches(1)
+                self.config.register_launches(1, app_ids=[app_id])
                 self._awaiting[app_id] = {"mode": "launch", "until": time.time() + 7.0}
                 self.show_toast(f"«{name}» запускается…", "success")
             else:
@@ -1234,7 +1361,7 @@ class MainWindow(QMainWindow):
     # ======================================================================
     def _on_create_scenario(self) -> None:
         if not self.config.apps():
-            self.show_toast("Сначала добавьте хотя бы одно приложение на главную — затем создадим сценарий", "info", 4600)
+            self.show_toast("Сначала добавьте хотя бы одно приложение в раздел «Приложения» - затем создадим сценарий", "info", 4600)
             return
         dialog = ScenarioEditorDialog(
             self, self.config.apps(), scenario=None, dark=bool(self.theme.get("dark", True)), theme=self.theme
@@ -1247,7 +1374,8 @@ class MainWindow(QMainWindow):
             data["autostart"] = False
         scenario = self.config.add_scenario(data)
         self._refresh_views()
-        self.go_to(1)
+        self._open_page_by_key("hub")
+        self.hub_page.show_scenarios()
         self.show_toast(f"Сценарий «{scenario['name']}» создан", "success")
 
     def _on_edit_scenario(self, scenario_id: str) -> None:
@@ -1258,7 +1386,7 @@ class MainWindow(QMainWindow):
         if scenario is None:
             return
         if not self.config.apps():
-            self.show_toast("На главной нет приложений — добавьте их, чтобы наполнить сценарий", "info")
+            self.show_toast("В разделе «Приложения» нет приложений - добавьте их, чтобы наполнить сценарий", "info")
             return
         dialog = ScenarioEditorDialog(
             self, self.config.apps(), scenario=scenario, dark=bool(self.theme.get("dark", True)), theme=self.theme
@@ -1283,7 +1411,7 @@ class MainWindow(QMainWindow):
         if not confirm(
             self,
             "Удалить сценарий?",
-            f"Сценарий «{scenario.get('name')}» будет удалён. Приложения на главной останутся на месте.",
+            f"Сценарий «{scenario.get('name')}» будет удалён. Приложения в разделе «Приложения» останутся на месте.",
             confirm_text="Удалить сценарий",
             danger=True,
         ):
@@ -1302,7 +1430,7 @@ class MainWindow(QMainWindow):
         if scenario is None:
             return
         if not scenario.get("actions"):
-            self.show_toast("В сценарии нет действий — отредактируйте его", "warning")
+            self.show_toast("В сценарии нет действий - отредактируйте его", "warning")
             return
         apps_by_id = {str(a["id"]): dict(a) for a in self.config.apps()}
         self._scenario_running.add(scenario_id)
@@ -1333,7 +1461,7 @@ class MainWindow(QMainWindow):
         if errors:
             log.warning("Сценарий «%s»: замечания: %s", (scenario or {}).get("name") or scenario_id, errors)
         if launched:
-            self.config.register_launches(len(launched))
+            self.config.register_launches(len(launched), app_ids=launched)
         if scenario is None:
             self.scenarios_page.set_scenario_state(scenario_id, "idle")
             self._refresh_states()
@@ -1341,7 +1469,7 @@ class MainWindow(QMainWindow):
         name = str(scenario.get("name") or "Сценарий")
         if not errors:
             if launched:
-                self.show_toast(f"Сценарий «{name}» выполнен: запущено приложений — {len(launched)}", "success")
+                self.show_toast(f"Сценарий «{name}» выполнен: запущено приложений - {len(launched)}", "success")
             else:
                 self.show_toast(f"Сценарий «{name}» выполнен", "success")
         elif launched:
@@ -1428,12 +1556,14 @@ class MainWindow(QMainWindow):
 
         def worker() -> None:
             launched_apps = 0
+            launched_ids: list[str] = []
             errors: list[str] = []
             for app in apps:
                 try:
                     if not app_state(app, self._tracker, use_marker=False).get("running"):
                         launch_app(app, self._tracker)
                         launched_apps += 1
+                        launched_ids.append(str(app.get("id") or ""))
                 except Exception as exc:
                     errors.append(f"{app.get('name')}: {exc}")
                 time.sleep(0.45)
@@ -1443,7 +1573,12 @@ class MainWindow(QMainWindow):
                 res = scenario_core.execute_scenario_actions(scenario, apps_by_id, self._tracker)
                 scenario_results.append({"id": str(scenario["id"]), "name": scenario.get("name", ""), "res": res})
             self.autostart_finished.emit(
-                {"launched_apps": launched_apps, "scenario_results": scenario_results, "errors": errors}
+                {
+                    "launched_apps": launched_apps,
+                    "launched_ids": launched_ids,
+                    "scenario_results": scenario_results,
+                    "errors": errors,
+                }
             )
 
         threading.Thread(target=worker, name="slotar-autostart", daemon=True).start()
@@ -1451,6 +1586,7 @@ class MainWindow(QMainWindow):
     def _on_autostart_finished(self, payload: Any) -> None:
         data = dict(payload or {})
         total_launched = int(data.get("launched_apps") or 0)
+        launched_ids = [str(x) for x in (data.get("launched_ids") or []) if x]
         errors: list[str] = list(data.get("errors") or [])
         for item in data.get("scenario_results") or []:
             sid = str(item.get("id") or "")
@@ -1458,6 +1594,7 @@ class MainWindow(QMainWindow):
             scenario = self.config.get_scenario(sid)
             launched = [str(x) for x in (res.get("launched") or [])]
             total_launched += len(launched)
+            launched_ids.extend(launched)
             errors.extend(res.get("errors") or [])
             if scenario is not None and scenario.get("auto_close") and launched:
                 self._scenario_active[sid] = launched
@@ -1465,7 +1602,7 @@ class MainWindow(QMainWindow):
                     sid, "active", f"Запущено приложений: {len(launched)} · нажмите, чтобы выключить"
                 )
         if total_launched:
-            self.config.register_launches(total_launched)
+            self.config.register_launches(total_launched, app_ids=launched_ids)
         invalidate_snapshot()
         self._refresh_states()
         self._tick()
@@ -1691,7 +1828,7 @@ class MainWindow(QMainWindow):
                 self._close_notice_shown = True
                 self._tray.showMessage(
                     "Slotar свёрнут в трей",
-                    "Приложения продолжают работать. Нажмите на иконку в трее, чтобы открыть пульт; выход — через её меню.",
+                    "Приложения продолжают работать. Нажмите на иконку в трее, чтобы открыть пульт; выход - через её меню.",
                     QSystemTrayIcon.Information,
                     4200,
                 )

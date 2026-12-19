@@ -326,7 +326,7 @@ def mix(color_a: str, color_b: str, amount: float) -> str:
 
 
 def alpha_color(value: str, alpha: int | float) -> str:
-    """Возвращает QSS-строку rgba(...). alpha — от 0 до 255 или 0..1."""
+    """Возвращает QSS-строку rgba(...). alpha - от 0 до 255 или 0..1."""
     if isinstance(alpha, float) and 0.0 <= alpha <= 1.0:
         alpha = round(alpha * 255)
     r, g, b = hex_to_rgb(value)
@@ -461,7 +461,7 @@ def delete_custom_theme(theme_id: str) -> bool:
 def make_custom_copy(source: dict[str, Any], new_name: str | None = None) -> dict[str, Any]:
     copy = {
         "id": slugify_theme_id(new_name or f"{source.get('name', 'Theme')} copy"),
-        "name": (new_name or f"{source.get('name', 'Тема')} — копия")[:48],
+        "name": (new_name or f"{source.get('name', 'Тема')} - копия")[:48],
         "dark": source.get("dark", True),
         "radius": source.get("radius", 18),
         "colors": dict(source.get("colors") or {}),

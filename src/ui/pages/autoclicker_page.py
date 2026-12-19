@@ -134,7 +134,7 @@ class ClickSandbox(QWidget):
             label = BUTTON_LABELS.get(self._last_button, self._last_button)
             p.drawText(QRectF(0, 8, self.width() - 16, 22), int(Qt.AlignRight | Qt.AlignVCenter), f"Последняя кнопка: {label}")
         if self._count == 0:
-            p.drawText(rect, int(Qt.AlignCenter), "Нажмите «Запустить» или горячую клавишу — здесь появятся отметки кликов")
+            p.drawText(rect, int(Qt.AlignCenter), "Нажмите «Запустить» или горячую клавишу - здесь появятся отметки кликов")
         elif self._last_button:
             p.drawText(rect.adjusted(0, 36, 0, 0), int(Qt.AlignCenter), "Реальные клики мышью в этом режиме не отправляются")
         p.end()
@@ -322,7 +322,7 @@ class AutoclickerPage(QWidget):
                 card,
                 "Режим",
                 self._mode_combo,
-                "«В позиции курсора» кликает там, где сейчас мышь. «По выбранной точке» — в заданных координатах.",
+                "«В позиции курсора» кликает там, где сейчас мышь. «По выбранной точке» - в заданных координатах.",
             )
         )
         point_row = QHBoxLayout()
@@ -342,7 +342,7 @@ class AutoclickerPage(QWidget):
         card, layout = self._make_card(parent, "Песочница")
         desc = QLabel(
             "Безопасная проверка: включите песочницу и нажмите «Запустить» или горячую клавишу. "
-            "Клики не уходят в систему и не двигают мышь — отметки появятся в области ниже.",
+            "Клики не уходят в систему и не двигают мышь - отметки появятся в области ниже.",
             card,
         )
         desc.setObjectName("Small")
@@ -507,7 +507,7 @@ class AutoclickerPage(QWidget):
             self._hotkey.unregister()
             self._hotkey_ok = False
             self._hotkey_error = ""
-            self._hotkey_info.setText("Горячая клавиша не назначена — задайте её в настройках.")
+            self._hotkey_info.setText("Горячая клавиша не назначена - задайте её в настройках.")
             self._hotkey_note.setVisible(False)
             return False, "Горячая клавиша не назначена"
         ok, error = self._hotkey.register(hotkey, lambda: self.hotkey_triggered.emit())

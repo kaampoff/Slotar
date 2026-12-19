@@ -17,15 +17,14 @@ from core.paths import config_file, data_dir, ensure_dirs
 APP_CATEGORIES = ["Игры", "Работа", "Общение", "Браузеры", "Медиа", "Утилиты", "Другое"]
 CLOSE_MODES = ("soft", "force")
 SCENARIO_ACTIONS = ("launch", "close")
-PAGE_IDS = ["home", "scenarios", "library", "themes", "autoclicker", "monitoring", "settings"]
+PAGE_IDS = ["main", "applications", "monitoring", "customization", "hub", "settings"]
 PAGE_BINDING_DEFAULTS = {
-    "home": "Ctrl+1",
-    "scenarios": "Ctrl+2",
-    "library": "Ctrl+3",
-    "themes": "Ctrl+4",
-    "autoclicker": "Ctrl+5",
-    "monitoring": "Ctrl+6",
-    "settings": "Ctrl+7",
+    "main": "Ctrl+1",
+    "applications": "Ctrl+2",
+    "monitoring": "Ctrl+3",
+    "customization": "Ctrl+4",
+    "hub": "Ctrl+5",
+    "settings": "Ctrl+6",
 }
 SIDEBAR_POSITIONS = ("left", "right", "top", "bottom")
 TILE_STYLES = ("solid", "glass", "blur")
@@ -210,12 +209,16 @@ class ConfigStore:
         merged["scenarios"] = scenarios
         stats = merged.get("stats") if isinstance(merged.get("stats"), dict) else {}
         today = date.today().isoformat()
+        app_launches = stats.get("app_launches") if isinstance(stats.get("app_launches"), dict) else {}
         if stats.get("date") != today:
             stats = {
                 "date": today,
                 "launches_today": 0,
                 "total_launches": int(stats.get("total_launches") or 0),
+                "app_launches": app_launches,
             }
+        else:
+            stats["app_launches"] = app_launches
         merged["stats"] = stats
         return merged
 
@@ -380,12 +383,12 @@ class ConfigStore:
             self.save()
 
     # ---------- статистика ----------
-    def register_launches(self, count: int = 1) -> None:
+    def register_launches(self, count: int = 1, app_ids: list[str] | None = None) -> None:
         if count <= 0:
             return
         with self._lock:
             stats = self.data.setdefault(
-                "stats", {"date": date.today().isoformat(), "launches_today": 0, "total_launches": 0}
+                "stats", {"date": date.today().isoformat(), "launches_today": 0, "total_launches": 0, "app_launches": {}}
             )
             today = date.today().isoformat()
             if stats.get("date") != today:
@@ -393,12 +396,24 @@ class ConfigStore:
                 stats["launches_today"] = 0
             stats["launches_today"] = int(stats.get("launches_today") or 0) + count
             stats["total_launches"] = int(stats.get("total_launches") or 0) + count
+            if app_ids:
+                per_app = stats.get("app_launches")
+                if not isinstance(per_app, dict):
+                    per_app = {}
+                for app_id in app_ids:
+                    key = str(app_id or "")
+                    if key:
+                        per_app[key] = int(per_app.get(key) or 0) + 1
+                stats["app_launches"] = per_app
             self.save()
 
     def stats(self) -> dict[str, Any]:
-        return self.data.setdefault(
-            "stats", {"date": date.today().isoformat(), "launches_today": 0, "total_launches": 0}
+        stats = self.data.setdefault(
+            "stats", {"date": date.today().isoformat(), "launches_today": 0, "total_launches": 0, "app_launches": {}}
         )
+        if not isinstance(stats.get("app_launches"), dict):
+            stats["app_launches"] = {}
+        return stats
 
     def data_dir(self) -> Path:
         return data_dir()

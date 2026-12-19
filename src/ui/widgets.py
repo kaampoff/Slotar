@@ -356,7 +356,7 @@ class StatCard(QFrame):
         self._title = QLabel(title, self)
         self._title.setObjectName("StatLabel")
         layout.addWidget(self._title)
-        self._value = QLabel("—", self)
+        self._value = QLabel("-", self)
         layout.addWidget(self._value)
         self._sub = QLabel("", self)
         self._sub.setObjectName("Small")

@@ -84,7 +84,7 @@ VSVersionInfo(
       StringTable(
         '040904B0',
         [StringStruct('CompanyName', 'kaampoff'),
-         StringStruct('FileDescription', 'Slotar - power console for your apps'),
+         StringStruct('FileDescription', 'Slotar - app hub for Windows'),
          StringStruct('FileVersion', '{version}'),
          StringStruct('InternalName', 'Slotar'),
          StringStruct('LegalCopyright', 'MIT License'),
@@ -115,7 +115,7 @@ def _prepare_dist_root() -> Path:
         except OSError:
             alt_root = DIST_DIR / f"{APP_NAME}_new"
             log(
-                f"Папка dist\\{APP_NAME} занята запущенным приложением — собираю в dist\\{APP_NAME}_new. "
+                f"Папка dist\\{APP_NAME} занята запущенным приложением - собираю в dist\\{APP_NAME}_new. "
                 "Закройте Slotar и запустите build.bat ещё раз, чтобы обновить основную папку."
             )
             return alt_root
@@ -124,7 +124,7 @@ def _prepare_dist_root() -> Path:
 
 def build_app(version: str, dist_root: Path | None = None) -> Path:
     if not (RESOURCES / "app.ico").exists():
-        log("Иконка не найдена — генерирую из фото...")
+        log("Иконка не найдена - генерирую из фото...")
         subprocess.check_call([sys.executable, str(ROOT / "tools" / "make_icon.py")], cwd=ROOT)
 
     dist_root = Path(dist_root) if dist_root else DIST_DIR
@@ -172,7 +172,7 @@ def build_app(version: str, dist_root: Path | None = None) -> Path:
 def build_installer(version: str, app_dir: Path | None = None) -> Path | None:
     iscc = find_iscc()
     if not iscc:
-        log("Inno Setup (ISCC.exe) не найден — установщик не собран. Установите Inno Setup 6 и повторите build.py.")
+        log("Inno Setup (ISCC.exe) не найден - установщик не собран. Установите Inno Setup 6 и повторите build.py.")
         return None
     iss = ROOT / "installer" / "Slotar.iss"
     if not iss.exists():

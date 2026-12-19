@@ -124,7 +124,7 @@ class ScenarioCard(QFrame):
     def _build_summary(self) -> str:
         actions = self._scenario.get("actions") or []
         if not actions:
-            return "Нет действий — откройте редактирование."
+            return "Нет действий - откройте редактирование."
         parts: list[str] = []
         for action in actions:
             name = self._app_names.get(action.get("app_id"), "удалённое приложение")

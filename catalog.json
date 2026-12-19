@@ -1,0 +1,113 @@
+{
+  "updated": "2026-12-20",
+  "items": [
+    {
+      "id": "obs-studio",
+      "name": "OBS Studio",
+      "category": "Медиа",
+      "description": "Бесплатная запись экрана и стриминг: сцены, источники, микшер звука.",
+      "keywords": ["OBS Studio", "obs64"],
+      "url": "https://obsproject.com",
+      "added": "2026-12-18"
+    },
+    {
+      "id": "sharex",
+      "name": "ShareX",
+      "category": "Инструменты",
+      "description": "Скриншоты, запись экрана и быстрая отправка файлов одной горячей клавишей.",
+      "keywords": ["ShareX"],
+      "url": "https://getsharex.com",
+      "added": "2026-12-16"
+    },
+    {
+      "id": "telegram-desktop",
+      "name": "Telegram Desktop",
+      "category": "Общение",
+      "description": "Мессенджер для Windows: чаты, каналы, файлы и звонки.",
+      "keywords": ["Telegram"],
+      "url": "https://desktop.telegram.org",
+      "added": "2026-12-14"
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "category": "Творчество",
+      "description": "3D-моделирование, анимация, рендеринг и видеомонтаж.",
+      "keywords": ["Blender"],
+      "url": "https://www.blender.org",
+      "added": "2026-12-10"
+    },
+    {
+      "id": "qbittorrent",
+      "name": "qBittorrent",
+      "category": "Интернет",
+      "description": "Лёгкий торрент-клиент без рекламы с очередями и поиском.",
+      "keywords": ["qBittorrent"],
+      "url": "https://www.qbittorrent.org",
+      "added": "2026-12-05"
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "category": "Разработка",
+      "description": "Редактор кода с расширениями, терминалом и поддержкой множества языков.",
+      "keywords": ["Visual Studio Code", "Code"],
+      "url": "https://code.visualstudio.com",
+      "added": "2026-11-22"
+    },
+    {
+      "id": "spotify",
+      "name": "Spotify",
+      "category": "Музыка",
+      "description": "Музыка и подкасты: плейлисты, рекомендации и прослушивание онлайн.",
+      "keywords": ["Spotify"],
+      "url": "https://www.spotify.com",
+      "added": "2026-11-15"
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "category": "Общение",
+      "description": "Голосовые чаты, серверы и сообщества для игр и учёбы.",
+      "keywords": ["Discord"],
+      "url": "https://discord.com",
+      "added": "2026-11-02"
+    },
+    {
+      "id": "vlc",
+      "name": "VLC media player",
+      "category": "Медиа",
+      "description": "Универсальный видеоплеер, который открывает почти любой формат.",
+      "keywords": ["VLC"],
+      "url": "https://www.videolan.org",
+      "added": "2026-10-20"
+    },
+    {
+      "id": "7zip",
+      "name": "7-Zip",
+      "category": "Инструменты",
+      "description": "Архиватор с поддержкой 7z, ZIP, RAR и других форматов.",
+      "keywords": ["7-Zip", "7zFM"],
+      "url": "https://www.7-zip.org",
+      "added": "2026-10-12"
+    },
+    {
+      "id": "gimp",
+      "name": "GIMP",
+      "category": "Творчество",
+      "description": "Редактор изображений и фотографий со слоями и плагинами.",
+      "keywords": ["GIMP"],
+      "url": "https://www.gimp.org",
+      "added": "2026-09-28"
+    },
+    {
+      "id": "firefox",
+      "name": "Mozilla Firefox",
+      "category": "Интернет",
+      "description": "Браузер с вкладками, расширениями и защитой от трекеров.",
+      "keywords": ["Firefox"],
+      "url": "https://www.mozilla.org/firefox/",
+      "added": "2026-09-10"
+    }
+  ]
+}
