@@ -67,10 +67,15 @@ class SectionCard(QWidget):
         self.update()
 
     def _accent(self, colors: dict[str, str]) -> QColor:
-        key = self._accent_key
-        if key == "muted":
-            return QColor(colors.get("text_muted", "#8e8e98"))
-        return QColor(colors.get(key, colors.get("accent", "#ff2d62")))
+        palette = {
+            "accent": "#ff3b6b",
+            "accent_2": "#ff8a3d",
+            "warning": "#f5c84b",
+            "success": "#3ddc97",
+            "danger": "#9b7bff",
+            "muted": "#4da3ff",
+        }
+        return QColor(palette.get(self._accent_key, "#ff3b6b"))
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hovered = True
