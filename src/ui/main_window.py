@@ -33,6 +33,7 @@ from core import updater
 from core.config import ConfigStore
 from core.icons import app_icon
 from core.logger import get_logger
+from core.paths import updates_dir
 from core.processes import (
     ProcessTracker,
     app_state,
@@ -1542,6 +1543,14 @@ class MainWindow(QMainWindow):
         self.close()
         QApplication.instance().quit()
 
+    def _cleanup_update_files(self) -> None:
+        try:
+            removed = updater.cleanup_updates(updates_dir())
+            if removed:
+                log.info("Очищено старых файлов обновлений: %s", removed)
+        except Exception:
+            log.exception("Не удалось очистить файлы обновлений")
+
     # ======================================================================
     # Запуск окна
     # ======================================================================
@@ -1556,4 +1565,7 @@ class MainWindow(QMainWindow):
             else:
                 self.show()
             QTimer.singleShot(0, self._sync_maximized)
+        self._cleanup_update_files()
+        QTimer.singleShot(15000, self._cleanup_update_files)
+        QTimer.singleShot(60000, self._cleanup_update_files)
         self._auto_check_timer.start()

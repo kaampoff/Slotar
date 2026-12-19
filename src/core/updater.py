@@ -151,6 +151,44 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def cleanup_updates(dest_dir: Path, keep_file: Path | None = None) -> int:
+    """Удаляет накопившиеся установщики обновлений и временные файлы загрузки.
+
+    keep_file позволяет оставить один файл (например, только что скачанный установщик).
+    Занятые системой файлы пропускаются без ошибки — их удалит следующий запуск.
+    """
+    folder = Path(dest_dir)
+    if not folder.exists():
+        return 0
+    keep = None
+    if keep_file is not None:
+        try:
+            keep = Path(keep_file).resolve()
+        except OSError:
+            keep = None
+    removed = 0
+    try:
+        candidates = list(folder.iterdir())
+    except OSError:
+        return 0
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            name = path.name.lower()
+            is_setup_file = name.startswith("slotarsetup") and (name.endswith(".exe") or name.endswith(".part"))
+            is_stale_meta = name == "last_download.json"
+            if not (is_setup_file or is_stale_meta):
+                continue
+            if keep is not None and path.resolve() == keep:
+                continue
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def download_update(
     info: dict[str, Any],
     dest_dir: Path,
@@ -162,6 +200,7 @@ def download_update(
     if not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise UpdateError("В релизе нет контрольной суммы SHA-256 — автоустановка отключена для безопасности")
     dest_dir.mkdir(parents=True, exist_ok=True)
+    cleanup_updates(dest_dir)
     filename = f"SlotarSetup-{re.sub(r'[^0-9A-Za-z._-]', '', str(info.get('version') or 'update'))}.exe"
     target = dest_dir / filename
     temp = target.with_suffix(".exe.part")
@@ -215,13 +254,6 @@ def download_update(
             pass
         raise UpdateError("Контрольная сумма установщика не совпала. Загрузка отклонена")
     temp.replace(target)
-    try:
-        (dest_dir / "last_download.json").write_text(
-            json.dumps({"version": info.get("version"), "file": str(target)}, ensure_ascii=False),
-            encoding="utf-8",
-        )
-    except OSError:
-        pass
     return target
 
 

@@ -42,6 +42,26 @@ class VersionAndUpdateTests(unittest.TestCase):
         self.assertEqual(updater.parse_sha256("", {"digest": f"sha256:{digest}"}), digest)
         self.assertEqual(updater.parse_sha256("no hash here"), "")
 
+    def test_cleanup_updates_removes_installers_and_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            keep = folder / "SlotarSetup-1.1.0.exe"
+            keep.write_bytes(b"keep")
+            (folder / "SlotarSetup-1.0.0.exe").write_bytes(b"old")
+            (folder / "SlotarSetup-1.2.0.exe.part").write_bytes(b"part")
+            (folder / "last_download.json").write_text("{}", encoding="utf-8")
+            other = folder / "custom.txt"
+            other.write_text("do not touch", encoding="utf-8")
+            self.assertEqual(updater.cleanup_updates(folder, keep_file=keep), 3)
+            self.assertTrue(keep.exists())
+            self.assertTrue(other.exists())
+            self.assertFalse((folder / "SlotarSetup-1.0.0.exe").exists())
+            self.assertFalse((folder / "last_download.json").exists())
+            self.assertEqual(updater.cleanup_updates(folder), 1)
+            self.assertFalse(keep.exists())
+            self.assertTrue(other.exists())
+            self.assertEqual(updater.cleanup_updates(folder / "missing"), 0)
+
     def test_pick_installer_asset_prefers_setup(self):
         assets = [
             {"name": "readme.txt", "browser_download_url": "x"},
