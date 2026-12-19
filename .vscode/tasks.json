@@ -1,0 +1,40 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Slotar: установить зависимости",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt",
+      "problemMatcher": []
+    },
+    {
+      "label": "Slotar: тесты",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe -m unittest discover -s tests -v",
+      "problemMatcher": []
+    },
+    {
+      "label": "Slotar: собрать приложение и установщик",
+      "type": "shell",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe build.py",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Slotar: опубликовать обновление на GitHub",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": [
+        "/c",
+        "release.bat"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

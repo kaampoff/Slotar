@@ -1,0 +1,328 @@
+"""Хранилище настроек, приложений и сценариев в %APPDATA%\\Slotar\\config.json."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from core.paths import config_file, data_dir, ensure_dirs
+
+APP_CATEGORIES = ["Игры", "Работа", "Общение", "Браузеры", "Медиа", "Утилиты", "Другое"]
+CLOSE_MODES = ("soft", "force")
+SCENARIO_ACTIONS = ("launch", "close")
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "theme": "slotar-neon",
+    "minimize_to_tray": True,
+    "run_at_startup": False,
+    "tray_notifications": True,
+    "check_updates": True,
+    "soft_close": True,
+    "window": {"x": None, "y": None, "w": 1320, "h": 840, "maximized": False},
+    "dismissed_update_version": "",
+    "last_update_check": 0,
+}
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "schema": 1,
+    "apps": [],
+    "scenarios": [],
+    "settings": DEFAULT_SETTINGS,
+    "stats": {"date": "", "launches_today": 0, "total_launches": 0},
+}
+
+
+def _deep_merge(defaults: dict[str, Any], values: Any) -> dict[str, Any]:
+    result = copy.deepcopy(defaults)
+    if not isinstance(values, dict):
+        return result
+    for key, val in values.items():
+        if key in result and isinstance(result[key], dict) and isinstance(val, dict):
+            result[key] = _deep_merge(result[key], val)
+        else:
+            result[key] = copy.deepcopy(val)
+    return result
+
+
+def split_processes(raw: str) -> list[str]:
+    names: list[str] = []
+    for chunk in re.split(r"[,;\n]+", str(raw or "")):
+        name = chunk.strip().strip('"').strip("'").lower()
+        if not name:
+            continue
+        if "." not in name.rsplit("\\", 1)[-1]:
+            name += ".exe"
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def default_process_for_path(path: str) -> str:
+    suffix = Path(str(path or "")).suffix.lower()
+    if suffix in (".bat", ".cmd", ".ps1", ".lnk"):
+        return ""
+    name = Path(str(path or "")).name.lower()
+    if not name:
+        return ""
+    return name if "." in name else f"{name}.exe"
+
+
+def prettify_name(path: str) -> str:
+    stem = Path(str(path or "")).stem
+    stem = re.sub(r"[_\-]+", " ", stem).strip()
+    if not stem:
+        return "Приложение"
+    return stem[:1].upper() + stem[1:]
+
+
+def normalize_app(data: dict[str, Any]) -> dict[str, Any]:
+    path = str(data.get("path") or "").strip().strip('"')
+    name = str(data.get("name") or "").strip() or prettify_name(path)
+    raw_process = data.get("process")
+    if raw_process is None or str(raw_process).strip() == "":
+        process = default_process_for_path(path) if data.get("process_auto", True) else ""
+    else:
+        process = ", ".join(split_processes(str(raw_process)))
+    close_mode = str(data.get("close_mode") or "soft").lower()
+    if close_mode not in CLOSE_MODES:
+        close_mode = "soft"
+    category = str(data.get("category") or "Другое").strip() or "Другое"
+    return {
+        "id": str(data.get("id") or uuid.uuid4().hex[:10]),
+        "name": name[:64],
+        "path": path,
+        "args": str(data.get("args") or "").strip()[:500],
+        "process": process[:200],
+        "category": category[:32],
+        "working_dir": str(data.get("working_dir") or "").strip().strip('"')[:400],
+        "close_mode": close_mode,
+        "autostart": bool(data.get("autostart", False)),
+        "source": str(data.get("source") or "manual"),
+        "added_at": float(data.get("added_at") or time.time()),
+    }
+
+
+def normalize_scenario(data: dict[str, Any]) -> dict[str, Any]:
+    actions: list[dict[str, Any]] = []
+    for raw in data.get("actions") or []:
+        if not isinstance(raw, dict):
+            continue
+        app_id = str(raw.get("app_id") or "").strip()
+        if not app_id:
+            continue
+        action = str(raw.get("action") or "launch").lower()
+        if action not in SCENARIO_ACTIONS:
+            action = "launch"
+        try:
+            delay = float(raw.get("delay") or 0.0)
+        except (TypeError, ValueError):
+            delay = 0.0
+        actions.append({"app_id": app_id, "action": action, "delay": max(0.0, min(60.0, delay))})
+    return {
+        "id": str(data.get("id") or uuid.uuid4().hex[:10]),
+        "name": (str(data.get("name") or "").strip() or "Новый сценарий")[:64],
+        "description": str(data.get("description") or "").strip()[:200],
+        "icon": str(data.get("icon") or "bolt")[:24],
+        "actions": actions,
+        "auto_close": bool(data.get("auto_close", True)),
+        "minimize_after": bool(data.get("minimize_after", False)),
+        "autostart": bool(data.get("autostart", False)),
+        "created_at": float(data.get("created_at") or time.time()),
+    }
+
+
+class ConfigStore:
+    def __init__(self, path: Path | None = None) -> None:
+        ensure_dirs()
+        self.path = Path(path) if path else config_file()
+        self._lock = threading.RLock()
+        self.data: dict[str, Any] = self._load()
+
+    def _load(self) -> dict[str, Any]:
+        raw: Any = None
+        if self.path.exists():
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
+                try:
+                    backup = self.path.with_name(f"config.broken-{int(time.time())}.json")
+                    self.path.replace(backup)
+                except OSError:
+                    pass
+                raw = None
+        merged = _deep_merge(DEFAULT_CONFIG, raw or {})
+        merged["schema"] = 1
+        apps: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for item in merged.get("apps") or []:
+            if not isinstance(item, dict):
+                continue
+            norm = normalize_app(item)
+            if norm["id"] in seen_ids:
+                norm["id"] = uuid.uuid4().hex[:10]
+            seen_ids.add(norm["id"])
+            apps.append(norm)
+        merged["apps"] = apps
+        scenarios: list[dict[str, Any]] = []
+        for item in merged.get("scenarios") or []:
+            if isinstance(item, dict):
+                scenarios.append(normalize_scenario(item))
+        merged["scenarios"] = scenarios
+        stats = merged.get("stats") if isinstance(merged.get("stats"), dict) else {}
+        today = date.today().isoformat()
+        if stats.get("date") != today:
+            stats = {
+                "date": today,
+                "launches_today": 0,
+                "total_launches": int(stats.get("total_launches") or 0),
+            }
+        merged["stats"] = stats
+        return merged
+
+    def save(self) -> None:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self.path)
+
+    # ---------- приложения ----------
+    def apps(self) -> list[dict[str, Any]]:
+        return self.data.setdefault("apps", [])
+
+    def get_app(self, app_id: str) -> dict[str, Any] | None:
+        for app in self.apps():
+            if app.get("id") == app_id:
+                return app
+        return None
+
+    def add_app(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            app = normalize_app(data)
+            existing_ids = {a["id"] for a in self.apps()}
+            while app["id"] in existing_ids:
+                app["id"] = uuid.uuid4().hex[:10]
+            self.apps().append(app)
+            self.save()
+            return app
+
+    def update_app(self, app_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        with self._lock:
+            for index, app in enumerate(self.apps()):
+                if app.get("id") == app_id:
+                    merged = dict(app)
+                    merged.update(updates)
+                    merged["id"] = app_id
+                    merged["added_at"] = app.get("added_at") or time.time()
+                    new_app = normalize_app(merged)
+                    self.apps()[index] = new_app
+                    self.save()
+                    return new_app
+        return None
+
+    def remove_app(self, app_id: str) -> bool:
+        with self._lock:
+            before = len(self.apps())
+            self.data["apps"] = [a for a in self.apps() if a.get("id") != app_id]
+            if len(self.apps()) == before:
+                return False
+            valid_ids = {a.get("id") for a in self.apps()}
+            for scenario in self.data.get("scenarios", []):
+                scenario["actions"] = [a for a in scenario.get("actions", []) if a.get("app_id") in valid_ids]
+            self.save()
+            return True
+
+    def find_app_by_path(self, path: str) -> dict[str, Any] | None:
+        target = str(path or "").strip().lower()
+        for app in self.apps():
+            if (app.get("path") or "").strip().lower() == target:
+                return app
+        return None
+
+    # ---------- сценарии ----------
+    def scenarios(self) -> list[dict[str, Any]]:
+        return self.data.setdefault("scenarios", [])
+
+    def get_scenario(self, scenario_id: str) -> dict[str, Any] | None:
+        for scenario in self.scenarios():
+            if scenario.get("id") == scenario_id:
+                return scenario
+        return None
+
+    def add_scenario(self, data: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            scenario = normalize_scenario(data)
+            existing_ids = {s["id"] for s in self.scenarios()}
+            while scenario["id"] in existing_ids:
+                scenario["id"] = uuid.uuid4().hex[:10]
+            self.scenarios().append(scenario)
+            self.save()
+            return scenario
+
+    def update_scenario(self, scenario_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        with self._lock:
+            for index, scenario in enumerate(self.scenarios()):
+                if scenario.get("id") == scenario_id:
+                    merged = dict(scenario)
+                    merged.update(updates)
+                    merged["id"] = scenario_id
+                    merged["created_at"] = scenario.get("created_at") or time.time()
+                    new_scenario = normalize_scenario(merged)
+                    self.scenarios()[index] = new_scenario
+                    self.save()
+                    return new_scenario
+        return None
+
+    def remove_scenario(self, scenario_id: str) -> bool:
+        with self._lock:
+            before = len(self.scenarios())
+            self.data["scenarios"] = [s for s in self.scenarios() if s.get("id") != scenario_id]
+            if len(self.scenarios()) == before:
+                return False
+            self.save()
+            return True
+
+    # ---------- настройки ----------
+    def settings(self) -> dict[str, Any]:
+        return self.data.setdefault("settings", copy.deepcopy(DEFAULT_SETTINGS))
+
+    def update_settings(self, **kwargs: Any) -> None:
+        with self._lock:
+            self.settings().update(kwargs)
+            self.save()
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self._lock:
+            self.settings()[key] = value
+            self.save()
+
+    # ---------- статистика ----------
+    def register_launches(self, count: int = 1) -> None:
+        if count <= 0:
+            return
+        with self._lock:
+            stats = self.data.setdefault(
+                "stats", {"date": date.today().isoformat(), "launches_today": 0, "total_launches": 0}
+            )
+            today = date.today().isoformat()
+            if stats.get("date") != today:
+                stats["date"] = today
+                stats["launches_today"] = 0
+            stats["launches_today"] = int(stats.get("launches_today") or 0) + count
+            stats["total_launches"] = int(stats.get("total_launches") or 0) + count
+            self.save()
+
+    def stats(self) -> dict[str, Any]:
+        return self.data.setdefault(
+            "stats", {"date": date.today().isoformat(), "launches_today": 0, "total_launches": 0}
+        )
+
+    def data_dir(self) -> Path:
+        return data_dir()

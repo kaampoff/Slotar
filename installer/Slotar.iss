@@ -1,0 +1,83 @@
+; Скрипт установщика Slotar (Inno Setup 6/7)
+; Программа ставится в %LOCALAPPDATA%\Programs\Slotar, данные — в %APPDATA%\Slotar.
+
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+
+#ifndef MyAppDir
+  #define MyAppDir "..\dist\Slotar"
+#endif
+
+#define MyAppName "Slotar"
+#define MyAppPublisher "kaampoff"
+#define MyAppExeName "Slotar.exe"
+
+[Setup]
+AppId={{B7E4A1C2-5D3F-4E8A-9C61-7F2B8D4E1A93}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppComments=Пульт включения и выключения приложений
+DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+OutputDir=Output
+OutputBaseFilename=SlotarSetup
+SetupIconFile=..\src\resources\app.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=force
+RestartApplications=no
+SetupLogging=yes
+VersionInfoVersion={#MyAppVersion}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription=Slotar - power console for your apps
+VersionInfoProductName=Slotar
+ShowLanguageDialog=no
+
+[Languages]
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Ярлыки:"; Flags: checkedonce
+Name: "autostart"; Description: "Запускать Slotar при входе в Windows (рекомендуется)"; GroupDescription: "Автозапуск:"; Flags: checkedonce
+
+[Dirs]
+Name: "{userappdata}\{#MyAppName}"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{userappdata}\{#MyAppName}\themes"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{userappdata}\{#MyAppName}\cache"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{userappdata}\{#MyAppName}\logs"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{userappdata}\{#MyAppName}\updates"; Permissions: users-modify; Flags: uninsneveruninstall
+
+[Files]
+Source: "{#MyAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar — пульт управления приложениями"
+Name: "{group}\Удалить {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar — пульт управления приложениями"; Tasks: desktopicon
+
+[Run]
+; Тихая регистрация задачи Планировщика Windows с наивысшими правами (без UAC при входе).
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-autostart"; Flags: runhidden waituntilterminated; Tasks: autostart; StatusMsg: "Настраиваем автозапуск Slotar…"
+; Обычный запуск после установки в интерактивном режиме.
+Filename: "{app}\{#MyAppExeName}"; Description: "Запустить Slotar"; Flags: nowait postinstall skipifsilent
+; Перезапуск после тихого обновления (установщик вызывается с параметром /RESTART=1).
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: IsUpdateRestart
+
+[UninstallRun]
+Filename: "schtasks.exe"; Parameters: "/Delete /TN ""Slotar Autostart"" /F"; Flags: runhidden; RunOnceId: "DeleteSlotarAutostart"
+
+[Code]
+function IsUpdateRestart(): Boolean;
+begin
+  Result := ExpandConstant('{param:RESTART|0}') = '1';
+end;

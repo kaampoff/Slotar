@@ -1,0 +1,402 @@
+"""Главная страница: плитки приложений, поиск и короткая сводка."""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.config import APP_CATEGORIES
+from core.themes import resolve_colors
+from ui.app_tile import AppTile
+from ui.widgets import SearchEdit, StatCard
+
+
+def _first_line(text: str, limit: int = 110) -> str:
+    for line in str(text or "").splitlines():
+        clean = line.strip().lstrip("#").strip()
+        if clean and "sha256" not in clean.lower():
+            return clean[:limit] + ("…" if len(clean) > limit else "")
+    return ""
+
+
+class HomePage(QWidget):
+    add_app_requested = Signal()
+    open_library_requested = Signal()
+    toggle_app_requested = Signal(str)
+    edit_app_requested = Signal(str)
+    remove_app_requested = Signal(str)
+    autostart_requested = Signal(str, bool)
+    open_folder_requested = Signal(str)
+    stop_all_requested = Signal()
+    update_install_requested = Signal()
+    update_dismiss_requested = Signal()
+
+    def __init__(self, config: Any, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Page")
+        self.config = config
+        self._theme: dict[str, Any] = {}
+        self._tiles: dict[str, AppTile] = {}
+        self._busy: dict[str, str] = {}
+        self._states: dict[str, dict[str, Any]] = {}
+        self._apps: list[dict[str, Any]] = []
+        self._category = "Все"
+        self._search = ""
+        self._update_info: dict[str, Any] | None = None
+        self._running_count = 0
+        self._total_count = 0
+        self._last_grid_width = -1
+        self._relayout_queued = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        root.addWidget(self._scroll)
+
+        self._body = QWidget()
+        self._body.setObjectName("PageBody")
+        self._scroll.setWidget(self._body)
+        layout = QVBoxLayout(self._body)
+        layout.setContentsMargins(26, 22, 26, 28)
+        layout.setSpacing(14)
+
+        # Заголовок и действия.
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        self._title = QLabel("Главная", self._body)
+        self._title.setObjectName("H1")
+        header.addWidget(self._title)
+        header.addStretch(1)
+        self._stop_all_btn = QPushButton("Выключить всё", self._body)
+        self._stop_all_btn.setObjectName("Secondary")
+        self._stop_all_btn.setCursor(Qt.PointingHandCursor)
+        self._stop_all_btn.clicked.connect(self.stop_all_requested.emit)
+        self._stop_all_btn.setVisible(False)
+        header.addWidget(self._stop_all_btn)
+        self._add_btn = QPushButton("Добавить приложение", self._body)
+        self._add_btn.setObjectName("Primary")
+        self._add_btn.setCursor(Qt.PointingHandCursor)
+        self._add_btn.clicked.connect(self.add_app_requested.emit)
+        header.addWidget(self._add_btn)
+        layout.addLayout(header)
+
+        # Плашка обновления.
+        self._update_banner = QFrame(self._body)
+        self._update_banner.setObjectName("UpdateBanner")
+        self._update_banner.setVisible(False)
+        ub = QHBoxLayout(self._update_banner)
+        ub.setContentsMargins(16, 12, 12, 12)
+        ub.setSpacing(12)
+        ub_text = QVBoxLayout()
+        ub_text.setSpacing(1)
+        self._update_title = QLabel("", self._update_banner)
+        self._update_title.setStyleSheet("font-weight: 700; font-size: 14px;")
+        self._update_notes = QLabel("", self._update_banner)
+        self._update_notes.setObjectName("Muted")
+        ub_text.addWidget(self._update_title)
+        ub_text.addWidget(self._update_notes)
+        ub.addLayout(ub_text, 1)
+        self._update_install_btn = QPushButton("Обновить", self._update_banner)
+        self._update_install_btn.setObjectName("Primary")
+        self._update_install_btn.setCursor(Qt.PointingHandCursor)
+        self._update_install_btn.clicked.connect(self.update_install_requested.emit)
+        self._update_later_btn = QPushButton("Позже", self._update_banner)
+        self._update_later_btn.setObjectName("Ghost")
+        self._update_later_btn.setCursor(Qt.PointingHandCursor)
+        self._update_later_btn.clicked.connect(self.update_dismiss_requested.emit)
+        ub.addWidget(self._update_install_btn)
+        ub.addWidget(self._update_later_btn)
+        layout.addWidget(self._update_banner)
+
+        # Сводка: только активные приложения и запуски, без дублей системных метрик.
+        self._stats_host = QWidget(self._body)
+        self._stats_host.setObjectName("Transparent")
+        stats_row = QHBoxLayout(self._stats_host)
+        stats_row.setContentsMargins(0, 0, 0, 0)
+        stats_row.setSpacing(12)
+        self._stat_running = StatCard("Активные приложения", self._stats_host)
+        self._stat_launches = StatCard("Запусков сегодня", self._stats_host)
+        stats_row.addWidget(self._stat_running, 1)
+        stats_row.addWidget(self._stat_launches, 1)
+        self._stats_host.setVisible(False)
+        layout.addWidget(self._stats_host)
+
+        # Поиск и категории.
+        self._filter_box = QWidget(self._body)
+        self._filter_box.setObjectName("Transparent")
+        filter_layout = QVBoxLayout(self._filter_box)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        filter_layout.setSpacing(10)
+        search_row = QHBoxLayout()
+        search_row.setSpacing(12)
+        self._search_edit = SearchEdit("Поиск приложений…", self._filter_box)
+        self._search_edit.textChanged.connect(self._on_search_changed)
+        search_row.addWidget(self._search_edit, 1)
+        self._count_label = QLabel("", self._filter_box)
+        self._count_label.setObjectName("Small")
+        search_row.addWidget(self._count_label, 0)
+        filter_layout.addLayout(search_row)
+
+        self._chips_host = QWidget(self._filter_box)
+        self._chips_host.setObjectName("Transparent")
+        self._chips_layout = QHBoxLayout(self._chips_host)
+        self._chips_layout.setContentsMargins(0, 0, 0, 0)
+        self._chips_layout.setSpacing(8)
+        self._chips_layout.addStretch(1)
+        self._chip_group = QButtonGroup(self)
+        self._chip_group.setExclusive(True)
+        self._chips: dict[str, QPushButton] = {}
+        filter_layout.addWidget(self._chips_host)
+        layout.addWidget(self._filter_box)
+
+        # Сетка плиток.
+        self._tiles_host = QWidget(self._body)
+        self._tiles_host.setObjectName("Transparent")
+        self._grid = QGridLayout(self._tiles_host)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(14)
+        self._grid.setVerticalSpacing(14)
+        layout.addWidget(self._tiles_host)
+
+        # Пустое состояние: одна строка и одна кнопка.
+        self._empty = QFrame(self._body)
+        self._empty.setObjectName("EmptyState")
+        empty_layout = QHBoxLayout(self._empty)
+        empty_layout.setContentsMargins(18, 14, 14, 14)
+        empty_layout.setSpacing(14)
+        self._empty_label = QLabel("Добавьте приложение, чтобы запускать его одним кликом", self._empty)
+        self._empty_label.setObjectName("EmptyText")
+        self._empty_label.setWordWrap(True)
+        empty_layout.addWidget(self._empty_label, 1)
+        self._empty_library_btn = QPushButton("Открыть библиотеку", self._empty)
+        self._empty_library_btn.setObjectName("Primary")
+        self._empty_library_btn.setCursor(Qt.PointingHandCursor)
+        self._empty_library_btn.clicked.connect(self.open_library_requested.emit)
+        empty_layout.addWidget(self._empty_library_btn)
+        layout.addWidget(self._empty)
+
+        # Ничего не найдено по фильтру.
+        self._no_results = QFrame(self._body)
+        self._no_results.setObjectName("EmptyState")
+        self._no_results.setVisible(False)
+        nr_layout = QHBoxLayout(self._no_results)
+        nr_layout.setContentsMargins(18, 14, 14, 14)
+        nr_layout.setSpacing(14)
+        self._no_results_label = QLabel("Ничего не найдено", self._no_results)
+        self._no_results_label.setObjectName("EmptyText")
+        nr_layout.addWidget(self._no_results_label, 1)
+        self._reset_filter_btn = QPushButton("Сбросить фильтр", self._no_results)
+        self._reset_filter_btn.setObjectName("Secondary")
+        self._reset_filter_btn.setCursor(Qt.PointingHandCursor)
+        self._reset_filter_btn.clicked.connect(self.reset_filter)
+        nr_layout.addWidget(self._reset_filter_btn)
+        layout.addWidget(self._no_results)
+
+        layout.addStretch(1)
+        self.refresh_apps()
+
+    # ---------- построение ----------
+    def refresh_apps(self) -> None:
+        self._apps = [dict(a) for a in self.config.apps()]
+        categories = {"Все"}
+        for app in self._apps:
+            categories.add(str(app.get("category") or "Другое"))
+        if self._category not in categories:
+            self._category = "Все"
+        self._rebuild_chips(categories)
+        self._rebuild_tiles()
+
+    def _rebuild_chips(self, categories: set[str]) -> None:
+        while self._chips_layout.count():
+            item = self._chips_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._chips.clear()
+        for btn in list(self._chip_group.buttons()):
+            self._chip_group.removeButton(btn)
+        ordered = ["Все"] + [c for c in APP_CATEGORIES if c in categories and c != "Все"]
+        ordered += sorted(c for c in categories if c not in ordered)
+        for name in ordered:
+            btn = QPushButton(name, self._chips_host)
+            btn.setObjectName("Chip")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setChecked(name == self._category)
+            btn.clicked.connect(lambda _=False, n=name: self._on_chip_clicked(n))
+            self._chip_group.addButton(btn)
+            self._chips[name] = btn
+            self._chips_layout.addWidget(btn)
+        self._chips_layout.addStretch(1)
+
+    def _on_chip_clicked(self, name: str) -> None:
+        self._category = name
+        self._rebuild_tiles()
+
+    def _on_search_changed(self, text: str) -> None:
+        self._search = text.strip().lower()
+        self._rebuild_tiles()
+
+    def reset_filter(self) -> None:
+        self._search_edit.blockSignals(True)
+        self._search_edit.clear()
+        self._search_edit.blockSignals(False)
+        self._search = ""
+        self._category = "Все"
+        for name, btn in self._chips.items():
+            btn.setChecked(name == "Все")
+        self._rebuild_tiles()
+
+    def focus_search(self) -> None:
+        self._search_edit.setFocus()
+        self._search_edit.selectAll()
+
+    def _filtered_apps(self) -> list[dict[str, Any]]:
+        result = []
+        for app in self._apps:
+            if self._category != "Все" and str(app.get("category") or "Другое") != self._category:
+                continue
+            if self._search:
+                haystack = " ".join(
+                    str(app.get(k) or "") for k in ("name", "category", "process", "path", "args")
+                ).lower()
+                if self._search not in haystack:
+                    continue
+            result.append(app)
+        return result
+
+    def _rebuild_tiles(self) -> None:
+        for tile in self._tiles.values():
+            tile.setParent(None)
+            tile.deleteLater()
+        self._tiles.clear()
+        visible = self._filtered_apps()
+        for app in visible:
+            tile = AppTile(app, self._tiles_host)
+            tile.toggle_requested.connect(self.toggle_app_requested.emit)
+            tile.edit_requested.connect(self.edit_app_requested.emit)
+            tile.remove_requested.connect(self.remove_app_requested.emit)
+            tile.autostart_requested.connect(self.autostart_requested.emit)
+            tile.open_folder_requested.connect(self.open_folder_requested.emit)
+            if self._theme:
+                tile.apply_theme(self._theme)
+            self._tiles[str(app["id"])] = tile
+            state = self._states.get(str(app["id"]))
+            if state is not None:
+                tile.update_state(app, state, self._busy.get(str(app["id"])), force=True)
+            elif str(app["id"]) in self._busy:
+                tile.set_busy(self._busy[str(app["id"])])
+        self._layout_tiles(force=True)
+
+        has_apps = bool(self._apps)
+        self._empty.setVisible(not has_apps)
+        self._no_results.setVisible(has_apps and not visible)
+        self._tiles_host.setVisible(bool(visible))
+        self._filter_box.setVisible(has_apps)
+        if not has_apps:
+            self._count_label.setText("")
+        elif self._search or self._category != "Все":
+            self._count_label.setText(f"Найдено: {len(visible)} из {len(self._apps)}")
+        else:
+            self._count_label.setText(f"Приложений: {len(self._apps)}")
+
+    def _layout_tiles(self, force: bool = False) -> None:
+        width = max(300, self.width() - 52)
+        if not force and width == self._last_grid_width:
+            return
+        self._last_grid_width = width
+        columns = max(1, min(4, (width + 14) // 300))
+        tiles = list(self._tiles.values())
+        while self._grid.count():
+            self._grid.takeAt(0)
+        for index, tile in enumerate(tiles):
+            row, col = divmod(index, columns)
+            self._grid.addWidget(tile, row, col)
+        for col in range(4):
+            self._grid.setColumnStretch(col, 1 if col < columns else 0)
+        self._grid.setRowStretch(self._grid.rowCount(), 1)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if abs(event.size().width() - event.oldSize().width()) > 2 or event.oldSize().width() < 0:
+            if not self._relayout_queued:
+                self._relayout_queued = True
+                QTimer.singleShot(30, self._deferred_relayout)
+
+    def _deferred_relayout(self) -> None:
+        self._relayout_queued = False
+        self._layout_tiles()
+
+    # ---------- обновление данных ----------
+    def update_states(self, states: dict[str, dict[str, Any]], now: float | None = None) -> None:
+        self._states = states
+        self._running_count = sum(1 for st in states.values() if st.get("running"))
+        for app in self._apps:
+            app_id = str(app["id"])
+            tile = self._tiles.get(app_id)
+            if tile is None:
+                continue
+            tile.update_state(app, states.get(app_id, {"running": False}), self._busy.get(app_id))
+
+    def set_tile_busy(self, app_id: str, mode: str | None) -> None:
+        if mode:
+            self._busy[app_id] = mode
+        else:
+            self._busy.pop(app_id, None)
+        tile = self._tiles.get(app_id)
+        app = next((a for a in self._apps if a["id"] == app_id), None)
+        if tile is not None and app is not None:
+            tile.update_state(app, self._states.get(app_id, {"running": False}), mode, force=True)
+
+    def update_stats(self, total: int, launches_today: int, total_launches: int) -> None:
+        self._total_count = total
+        running = self._running_count
+        self._stats_host.setVisible(total > 0 or total_launches > 0)
+        self._stat_running.set_value(f"{running} из {total}")
+        if total == 0:
+            running_sub = "нет приложений"
+        elif running == 0:
+            running_sub = "всё выключено"
+        else:
+            running_sub = "работают сейчас"
+        self._stat_running.set_sub(running_sub)
+        self._stat_launches.set_value(str(launches_today))
+        self._stat_launches.set_sub(f"всего: {total_launches}")
+        self._stop_all_btn.setVisible(running > 0)
+        self._stop_all_btn.setText(f"Выключить всё ({running})")
+
+    # ---------- обновления ----------
+    def show_update(self, info: dict[str, Any]) -> None:
+        self._update_info = dict(info)
+        version = info.get("version", "")
+        self._update_title.setText(f"Доступно обновление {version}")
+        notes = _first_line(str(info.get("notes") or ""), 120) or "Новая версия готова к установке"
+        self._update_notes.setText(notes)
+        self._update_banner.setVisible(True)
+
+    def hide_update(self) -> None:
+        self._update_banner.setVisible(False)
+
+    def apply_theme(self, theme: dict[str, Any]) -> None:
+        self._theme = theme
+        self._stat_running.apply_theme(theme)
+        self._stat_launches.apply_theme(theme)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        return super().eventFilter(watched, event)

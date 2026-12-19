@@ -1,0 +1,1340 @@
+"""Главное окно Slotar: оболочка, навигация, трей, фоновые операции и обновления."""
+from __future__ import annotations
+
+import ctypes
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QSizeGrip,
+    QStackedWidget,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core import autostart as autostart_lib
+from core import scenarios as scenario_core
+from core import themes as theme_lib
+from core import updater
+from core.config import ConfigStore
+from core.icons import app_icon
+from core.logger import get_logger
+from core.processes import (
+    ProcessTracker,
+    app_state,
+    close_app,
+    format_uptime,
+    get_system_stats,
+    invalidate_snapshot,
+    launch_app,
+)
+from core.themes import resolve_colors
+from core.version import APP_NAME, DISCORD_URL, GITHUB_REPO, __version__
+from ui.dialogs import AppEditorDialog, ScenarioEditorDialog
+from ui.pages.home_page import HomePage
+from ui.pages.library_page import LibraryPage, guess_category
+from ui.pages.scenarios_page import ScenariosPage
+from ui.pages.settings_page import SettingsPage
+from ui.pages.themes_page import ThemesPage
+from ui.theme_manager import apply_theme_to_app, apply_theme_tree, init_fonts, repolish
+from ui.title_bar import AppTitleBar
+from ui.update_manager import UpdateManager
+from ui.widgets import ConfirmDialog, NavButton, Toast, confirm
+
+log = get_logger("main_window")
+
+
+class SysMeter(QWidget):
+    """Маленький индикатор в боковой панели."""
+
+    def __init__(self, label: str, color_key: str = "accent", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._label = label
+        self._color_key = color_key
+        self._value = 0.0
+        self._text = "0%"
+        self._theme: dict[str, Any] = {}
+        self.setFixedHeight(32)
+
+    def set_value(self, value: float, text: str) -> None:
+        self._value = max(0.0, min(100.0, float(value)))
+        self._text = str(text)
+        self.update()
+
+    def apply_theme(self, theme: dict[str, Any]) -> None:
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        c = resolve_colors(self._theme or {})
+        fonts = init_fonts()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        font = QFont(fonts["text"])
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QPen(QColor(c.get("text_muted", "#8d96ad"))))
+        painter.drawText(QRectF(0, 0, self.width() - 44, 16), int(Qt.AlignVCenter | Qt.AlignLeft), self._label)
+        accent = c.get(self._color_key, c.get("accent", "#ff4d3d"))
+        painter.setPen(QPen(QColor(accent)))
+        painter.drawText(QRectF(self.width() - 48, 0, 48, 16), int(Qt.AlignVCenter | Qt.AlignRight), self._text)
+        track = QRectF(0, 22, self.width(), 4)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(c.get("panel", "#12141c")))
+        painter.drawRoundedRect(track, 2, 2)
+        fill = QRectF(0, 22, self.width() * self._value / 100.0, 4)
+        painter.setBrush(QColor(accent))
+        painter.drawRoundedRect(fill, 2, 2)
+        painter.end()
+
+
+class RootFrame(QWidget):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Root")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+
+class MainWindow(QMainWindow):
+    app_op_finished = Signal(str, str, bool, str)
+    scenario_run_finished = Signal(str, object)
+    scenario_stop_finished = Signal(str, object)
+    stop_all_finished = Signal(object)
+    autostart_finished = Signal(object)
+
+    def __init__(
+        self,
+        config: ConfigStore,
+        instance: Any = None,
+        start_minimized: bool = False,
+    ) -> None:
+        super().__init__()
+        self.config = config
+        self._instance = instance
+        self._start_minimized = start_minimized
+        self._force_quit = False
+        self._close_notice_shown = False
+        self._was_maximized = False
+        self._autostart_started = False
+        self._stop_all_running = False
+        self._update_notified_version = ""
+        self._update_auto_checked = False
+
+        self._tracker = ProcessTracker()
+        self._busy: dict[str, str] = {}
+        self._awaiting: dict[str, dict[str, Any]] = {}
+        self._states: dict[str, dict[str, Any]] = {}
+        self._scenario_active: dict[str, list[str]] = {}
+        self._scenario_running: set[str] = set()
+        self._scenario_stopping: set[str] = set()
+        self._running_count = 0
+        self._initialized = False
+        self._tray: QSystemTrayIcon | None = None
+        self._tray_menu: QMenu | None = None
+        self._tray_open_action: QAction | None = None
+        self._tray_scenarios_menu: QMenu | None = None
+        self._tray_stop_all_action: QAction | None = None
+        self._tray_autostart_action: QAction | None = None
+        self._last_update_info: dict[str, Any] | None = None
+
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setMinimumSize(1020, 660)
+
+        active_theme_id = str(config.settings().get("theme") or "slotar-neon")
+        self.theme: dict[str, Any] = theme_lib.get_theme(active_theme_id) or dict(theme_lib.BUILTIN_THEMES[0])
+
+        self._build_ui()
+        self._build_shortcuts()
+        self._setup_tray()
+        self._setup_updates()
+        self._wire_signals()
+        self._restore_geometry()
+
+        self._apply_theme(self.theme, persist=False)
+        self._refresh_views()
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(1000)
+        self._tick_timer.timeout.connect(self._tick)
+        self._tick_timer.start()
+        self._refresh_states()
+        self._tick()
+        self._initialized = True
+
+    # ======================================================================
+    # Построение интерфейса
+    # ======================================================================
+    def _build_ui(self) -> None:
+        self._root = RootFrame(self)
+        self.setCentralWidget(self._root)
+        root_layout = QVBoxLayout(self._root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self._titlebar = AppTitleBar(self._root)
+        root_layout.addWidget(self._titlebar)
+
+        body = QWidget(self._root)
+        body.setObjectName("Transparent")
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+        root_layout.addWidget(body, 1)
+
+        # ---------- Боковая панель ----------
+        sidebar = QFrame(body)
+        sidebar.setObjectName("Sidebar")
+        sidebar.setProperty("_qss_dynamic", True)
+        sidebar.setAttribute(Qt.WA_StyledBackground, True)
+        sidebar.setFixedWidth(224)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(14, 16, 14, 14)
+        side.setSpacing(6)
+
+        nav_caption = QLabel("Разделы", sidebar)
+        nav_caption.setObjectName("Caption")
+        side.addWidget(nav_caption)
+        side.addSpacing(2)
+
+        self._stack = QStackedWidget(body)
+        self._stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
+
+        self.home_page = HomePage(self.config, self._stack)
+        self.scenarios_page = ScenariosPage(self.config, self._stack)
+        self.library_page = LibraryPage(self.config, self._stack)
+        self.themes_page = ThemesPage(self.theme["id"], self._stack)
+        self.settings_page = SettingsPage(self.config, self._stack)
+        self._pages = [self.home_page, self.scenarios_page, self.library_page, self.themes_page, self.settings_page]
+        for page in self._pages:
+            self._stack.addWidget(page)
+
+        self._nav_buttons: list[NavButton] = []
+        nav_defs = [
+            ("home", "Главная", "Ctrl+1", "library"),
+            ("scenarios", "Сценарии", "Ctrl+2", "scenarios"),
+            ("library", "Библиотека", "Ctrl+3", "library"),
+            ("themes", "Темы", "Ctrl+4", "themes"),
+            ("settings", "Настройки", "Ctrl+5", "settings"),
+        ]
+        for index, (key, text, hint, icon_name) in enumerate(nav_defs):
+            btn = NavButton(icon_name, text, hint, sidebar)
+            btn.clicked.connect(lambda _=False, i=index: self.go_to(i))
+            side.addWidget(btn)
+            self._nav_buttons.append(btn)
+        self._nav_buttons[0].setChecked(True)
+        side.addSpacing(8)
+        side.addStretch(1)
+
+        # Мини-монитор системы
+        monitor = QFrame(sidebar)
+        monitor.setObjectName("ServerCard")
+        mon_layout = QVBoxLayout(monitor)
+        mon_layout.setContentsMargins(12, 10, 12, 11)
+        mon_layout.setSpacing(5)
+        mon_title = QLabel("Система", monitor)
+        mon_title.setObjectName("Caption")
+        mon_layout.addWidget(mon_title)
+        self._cpu_meter = SysMeter("Процессор", "accent", monitor)
+        self._ram_meter = SysMeter("Память", "accent_2", monitor)
+        mon_layout.addWidget(self._cpu_meter)
+        mon_layout.addWidget(self._ram_meter)
+        self._sys_uptime_label = QLabel("ПК работает —", monitor)
+        self._sys_uptime_label.setObjectName("FieldHint")
+        self._sys_uptime_label.setWordWrap(True)
+        mon_layout.addWidget(self._sys_uptime_label)
+        side.addWidget(monitor)
+        side.addSpacing(4)
+
+        self._discord_btn = QPushButton("Discord", sidebar)
+        self._discord_btn.setObjectName("Secondary")
+        self._discord_btn.setCursor(Qt.PointingHandCursor)
+        self._discord_btn.setToolTip(DISCORD_URL)
+        self._discord_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(DISCORD_URL)))
+        side.addWidget(self._discord_btn)
+        side_footer = QLabel(f"Slotar v{__version__}", sidebar)
+        side_footer.setObjectName("FieldHint")
+        side_footer.setAlignment(Qt.AlignCenter)
+        side.addWidget(side_footer)
+
+        body_layout.addWidget(sidebar)
+        body_layout.addWidget(self._stack, 1)
+        self._sidebar = sidebar
+        self._body = body
+
+        # ---------- Тосты и ручка изменения размера ----------
+        self._toast = Toast(self._root)
+        self._grip = QSizeGrip(self._root)
+        self._grip.setFixedSize(16, 16)
+        self._grip.setStyleSheet("background: transparent; width: 16px; height: 16px;")
+        self._grip.setToolTip("Потяните, чтобы изменить размер окна")
+        self._grip.raise_()
+
+    def _wire_signals(self) -> None:
+        self._titlebar.minimize_requested.connect(self.showMinimized)
+        self._titlebar.maximize_requested.connect(self._toggle_maximize)
+        self._titlebar.close_requested.connect(self.close)
+        self._titlebar.update_clicked.connect(lambda: self.go_to(4))
+
+        self.home_page.add_app_requested.connect(self._on_add_app)
+        self.home_page.open_library_requested.connect(lambda: self.go_to(2))
+        self.home_page.toggle_app_requested.connect(self._on_toggle_app)
+        self.home_page.edit_app_requested.connect(self._on_edit_app)
+        self.home_page.remove_app_requested.connect(self._on_remove_app)
+        self.home_page.autostart_requested.connect(self._on_autostart_requested)
+        self.home_page.open_folder_requested.connect(self._on_open_folder)
+        self.home_page.stop_all_requested.connect(self._on_stop_all)
+        self.home_page.update_install_requested.connect(self._on_update_install)
+        self.home_page.update_dismiss_requested.connect(self._on_update_dismiss)
+
+        self.scenarios_page.create_requested.connect(self._on_create_scenario)
+        self.scenarios_page.run_requested.connect(self._run_scenario)
+        self.scenarios_page.stop_requested.connect(self._stop_scenario)
+        self.scenarios_page.edit_requested.connect(self._on_edit_scenario)
+        self.scenarios_page.delete_requested.connect(self._on_delete_scenario)
+
+        self.library_page.add_requested.connect(self._on_library_add)
+        self.library_page.manual_add_requested.connect(self._on_add_app)
+
+        self.themes_page.apply_requested.connect(self._apply_theme_by_id)
+        self.themes_page.notify.connect(self.show_toast)
+
+        self.settings_page.update_check_requested.connect(self._on_manual_update_check)
+        self.settings_page.update_install_requested.connect(self._on_update_install)
+        self.settings_page.notify.connect(self.show_toast)
+
+        self.app_op_finished.connect(self._on_app_op_finished)
+        self.scenario_run_finished.connect(self._on_scenario_run_finished)
+        self.scenario_stop_finished.connect(self._on_scenario_stop_finished)
+        self.stop_all_finished.connect(self._on_stop_all_finished)
+        self.autostart_finished.connect(self._on_autostart_finished)
+
+    def _build_shortcuts(self) -> None:
+        for index in range(5):
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
+            shortcut.activated.connect(lambda i=index: self.go_to(i))
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=self._on_add_app)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_home_search)
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_library_search)
+        QShortcut(QKeySequence("F5"), self, activated=self._on_f5)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_escape)
+
+    # ======================================================================
+    # Навигация
+    # ======================================================================
+    def go_to(self, index: int) -> None:
+        index = max(0, min(len(self._pages) - 1, int(index)))
+        self._stack.setCurrentIndex(index)
+        for i, btn in enumerate(self._nav_buttons):
+            btn.setChecked(i == index)
+        if self._pages[index] is self.settings_page:
+            self.settings_page.refresh_from_config()
+        elif self._pages[index] is self.themes_page:
+            self.themes_page.set_active_theme(self.theme["id"])
+        elif self._pages[index] is self.library_page:
+            self.library_page.on_library_changed()
+
+    def _focus_home_search(self) -> None:
+        self.go_to(0)
+        self.home_page.focus_search()
+
+    def _focus_library_search(self) -> None:
+        self.go_to(2)
+        self.library_page.focus_search()
+
+    def _on_f5(self) -> None:
+        self.go_to(4)
+        self.update_manager.check(manual=True)
+
+    def _on_escape(self) -> None:
+        if self._stack.currentIndex() == 0:
+            self.home_page.reset_filter()
+
+    # ======================================================================
+    # Трей
+    # ======================================================================
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            log.warning("Системный трей недоступен")
+            self._tray = None
+            return
+        tray = QSystemTrayIcon(app_icon(), self)
+        tray.setToolTip(f"{APP_NAME} — {__version__}")
+        menu = QMenu(self)
+
+        open_action = QAction("Открыть Slotar", menu)
+        open_action.triggered.connect(self.show_window)
+        menu.addAction(open_action)
+        menu.setDefaultAction(open_action)
+        self._tray_open_action = open_action
+
+        scenarios_menu = QMenu("Сценарии", menu)
+        scenarios_menu.aboutToShow.connect(self._rebuild_tray_scenarios)
+        menu.addMenu(scenarios_menu)
+        self._tray_scenarios_menu = scenarios_menu
+
+        stop_action = QAction("Выключить все приложения", menu)
+        stop_action.setEnabled(False)
+        stop_action.triggered.connect(self._on_stop_all)
+        menu.addAction(stop_action)
+        self._tray_stop_all_action = stop_action
+
+        menu.addSeparator()
+        auto_action = QAction("Запускать при входе в Windows", menu)
+        auto_action.setCheckable(True)
+        auto_action.setChecked(autostart_lib.is_autostart_enabled())
+        auto_action.triggered.connect(self._on_tray_autostart_toggled)
+        menu.addAction(auto_action)
+        self._tray_autostart_action = auto_action
+
+        check_action = QAction("Проверить обновления", menu)
+        check_action.triggered.connect(self._on_tray_check_updates)
+        menu.addAction(check_action)
+
+        menu.addSeparator()
+        exit_action = QAction("Выход", menu)
+        exit_action.triggered.connect(self.quit_application)
+        menu.addAction(exit_action)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray = tray
+        self._tray_menu = menu
+
+    def _rebuild_tray_scenarios(self) -> None:
+        submenu = self._tray_scenarios_menu
+        if submenu is None:
+            return
+        submenu.clear()
+        scenarios = self.config.scenarios()
+        if not scenarios:
+            empty = submenu.addAction("Сценариев пока нет")
+            empty.setEnabled(False)
+            return
+        for scenario in scenarios:
+            sid = str(scenario.get("id") or "")
+            name = str(scenario.get("name") or "Сценарий")
+            if sid in self._scenario_active:
+                name += "  (активен)"
+            action = submenu.addAction(name)
+            action.setEnabled(sid not in self._scenario_running and sid not in self._scenario_stopping and bool(scenario.get("actions")))
+            action.triggered.connect(lambda _=False, s=sid: self._run_scenario(s))
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.show_window()
+
+    def _on_tray_autostart_toggled(self, checked: bool) -> None:
+        if checked:
+            ok, message = autostart_lib.enable_autostart()
+        else:
+            ok, message = autostart_lib.disable_autostart()
+        if ok:
+            self.config.update_settings(run_at_startup=bool(checked))
+            self.settings_page.refresh_autostart_state()
+            if self.isVisible():
+                self.show_toast(message, "success")
+        else:
+            if self._tray_autostart_action is not None:
+                self._tray_autostart_action.setChecked(not checked)
+            self.show_toast(f"Не удалось изменить автозапуск: {message}", "error", 5000)
+
+    def _on_tray_check_updates(self) -> None:
+        self.go_to(4)
+        self.show_window()
+        self.update_manager.check(manual=True)
+
+    def _update_tray(self) -> None:
+        if self._tray is None:
+            return
+        running = self._running_count
+        if self._tray_stop_all_action is not None:
+            self._tray_stop_all_action.setEnabled(running > 0 and not self._stop_all_running)
+            self._tray_stop_all_action.setText(f"Выключить все приложения ({running})" if running else "Выключить все приложения")
+        self._tray.setToolTip(f"{APP_NAME} {__version__}  ·  активно приложений: {running}")
+
+    # ======================================================================
+    # Обновления
+    # ======================================================================
+    def _setup_updates(self) -> None:
+        self.update_manager = UpdateManager(self)
+        self.update_manager.state_changed.connect(self._on_update_state)
+        self.update_manager.installer_launched.connect(self._quit_for_update)
+        self._auto_check_timer = QTimer(self)
+        self._auto_check_timer.setSingleShot(True)
+        self._auto_check_timer.setInterval(3200)
+        self._auto_check_timer.timeout.connect(self._auto_check_updates)
+
+    def _auto_check_updates(self) -> None:
+        if self._update_auto_checked:
+            return
+        self._update_auto_checked = True
+        if self.config.settings().get("check_updates", True) and self.update_manager.state in ("idle",):
+            self.update_manager.check(manual=False)
+
+    def _on_manual_update_check(self) -> None:
+        self.update_manager.check(manual=True)
+
+    def _on_update_install(self) -> None:
+        self.go_to(4)
+        info = self.update_manager.info or self._last_update_info
+        if self.update_manager.state == "available" or (self.update_manager.state == "error" and info):
+            self.update_manager.install()
+
+    def _on_update_dismiss(self) -> None:
+        info = self._last_update_info or {}
+        version = str(info.get("version") or "")
+        if version:
+            self.config.update_settings(dismissed_update_version=version)
+        self.home_page.hide_update()
+        self.show_toast("Напоминание об обновлении осталось в разделе «Настройки»", "info")
+
+    def _on_update_state(self, state: str, payload: Any) -> None:
+        payload = dict(payload or {}) if isinstance(payload, dict) else {}
+        self.settings_page.set_update_state(state, payload)
+        if state == "available":
+            info = payload
+            self._last_update_info = info
+            version = str(info.get("version") or "")
+            dismissed = str(self.config.settings().get("dismissed_update_version") or "")
+            if version and version != dismissed:
+                self.home_page.show_update(info)
+            else:
+                self.home_page.hide_update()
+            self._titlebar.set_update_available(version)
+            if version and version != self._update_notified_version:
+                self._update_notified_version = version
+                if self._tray is not None and not self.isVisible() and self.config.settings().get("tray_notifications", True):
+                    self._tray.showMessage(
+                        "Доступно обновление Slotar",
+                        f"Версия {version} уже готова. Откройте Slotar → Настройки → Обновления.",
+                        QSystemTrayIcon.Information,
+                        6000,
+                    )
+        elif state == "uptodate":
+            self.home_page.hide_update()
+            self._titlebar.set_update_available("")
+            if payload.get("manual"):
+                self.show_toast(f"У вас последняя версия Slotar ({__version__})", "success")
+        elif state == "error":
+            self.home_page.hide_update()
+            self._titlebar.set_update_available("")
+            if payload.get("manual"):
+                self.show_toast(f"Не удалось проверить обновления: {payload.get('message') or 'неизвестная ошибка'}", "error", 5200)
+        elif state == "idle":
+            self.home_page.hide_update()
+            self._titlebar.set_update_available("")
+        elif state in ("downloading", "installing"):
+            self.home_page.hide_update()
+            self._titlebar.set_update_available("")
+
+    def _quit_for_update(self) -> None:
+        log.info("Завершение работы для установки обновления")
+        self._save_geometry()
+        self._force_quit = True
+        self._tick_timer.stop()
+        try:
+            if self._tray is not None:
+                self._tray.hide()
+        except Exception:
+            pass
+        QApplication.instance().quit()
+
+    # ======================================================================
+    # Тема и фон
+    # ======================================================================
+    def _apply_theme_by_id(self, theme_id: str) -> None:
+        theme = theme_lib.get_theme(theme_id)
+        if theme is None:
+            return
+        self._apply_theme(theme, persist=True)
+
+    def _apply_theme(self, theme: dict[str, Any], persist: bool = True) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        self.theme = dict(theme)
+        if persist:
+            self.config.set_setting("theme", self.theme["id"])
+        init_fonts()
+        apply_theme_to_app(app, self.theme)
+        self._titlebar.apply_theme(self.theme)
+        apply_theme_tree(self._root, self.theme)
+        self.themes_page.set_active_theme(self.theme["id"])
+        self._position_overlays()
+
+    # ======================================================================
+    # Системные метрики и фоновое обновление состояния
+    # ======================================================================
+    def _tick(self) -> None:
+        self._refresh_states()
+        system = get_system_stats()
+        stats = self.config.stats()
+        total = len(self.config.apps())
+        self.home_page.update_stats(
+            total,
+            int(stats.get("launches_today") or 0),
+            int(stats.get("total_launches") or 0),
+        )
+        cpu = float(system.get("cpu") or 0.0)
+        ram = float(system.get("ram_percent") or 0.0)
+        self._cpu_meter.set_value(cpu, f"{cpu:.0f}%")
+        self._ram_meter.set_value(ram, f"{ram:.0f}%")
+        self._sys_uptime_label.setText(f"ПК работает: {format_uptime(system.get('pc_uptime') or 0, compact=True)}")
+
+        self._nav_buttons[0].set_badge(str(self._running_count) if self._running_count else "")
+        scenario_badge = len(self._scenario_active) + len(self._scenario_running)
+        self._nav_buttons[1].set_badge(str(scenario_badge) if scenario_badge else "")
+        self._update_tray()
+
+    def _refresh_states(self) -> None:
+        apps = self.config.apps()
+        states: dict[str, dict[str, Any]] = {}
+        for app in apps:
+            app_id = str(app.get("id") or "")
+            try:
+                states[app_id] = app_state(app, self._tracker, use_marker=True)
+            except Exception:
+                states[app_id] = {"running": False, "since": 0.0, "rss_mb": 0.0, "pids": [], "tracked": False}
+
+        # Приложения, запуск которых ещё подтверждается опросом процессов.
+        now = time.time()
+        for app_id, meta in list(self._awaiting.items()):
+            st = states.get(app_id) or {}
+            if st.get("running"):
+                self._awaiting.pop(app_id, None)
+                self._busy.pop(app_id, None)
+                self.home_page.set_tile_busy(app_id, None)
+            elif now >= float(meta.get("until") or 0):
+                self._awaiting.pop(app_id, None)
+                self._busy.pop(app_id, None)
+                self.home_page.set_tile_busy(app_id, None)
+                app = self.config.get_app(app_id)
+                if meta.get("mode") == "launch" and app is not None:
+                    self.show_toast(
+                        f"«{app.get('name')}» запущен, но процесс не найден. Проверьте имя процесса в настройках плитки.",
+                        "warning",
+                        5600,
+                    )
+
+        self._states = states
+        self.home_page.update_states(states)
+        self._running_count = sum(1 for st in states.values() if st.get("running"))
+
+    # ======================================================================
+    # Приложения: добавление, изменение, удаление, ВКЛ/ВЫКЛ
+    # ======================================================================
+    def _refresh_views(self) -> None:
+        self.home_page.refresh_apps()
+        self.scenarios_page.refresh()
+        for sid, launched in list(self._scenario_active.items()):
+            if self.config.get_scenario(sid) is None:
+                self._scenario_active.pop(sid, None)
+                continue
+            self.scenarios_page.set_scenario_state(
+                sid, "active", f"Запущено приложений: {len(launched)} · нажмите, чтобы выключить"
+            )
+        for sid in list(self._scenario_running):
+            if self.config.get_scenario(sid) is not None:
+                self.scenarios_page.set_scenario_state(sid, "running", "Выполняем действия…")
+        self.library_page.on_library_changed()
+        invalidate_snapshot()
+        self._tick()
+
+    def _on_add_app(self) -> None:
+        dialog = AppEditorDialog(self, app=None, dark=bool(self.theme.get("dark", True)), theme=self.theme)
+        if dialog.exec() != AppEditorDialog.Accepted:
+            return
+        data = dialog.result_data()
+        existing = self.config.find_app_by_path(data["path"])
+        if existing is not None:
+            self.show_toast(f"«{existing.get('name')}» уже есть на главной", "info")
+            return
+        name = data.pop("name", "Приложение")
+        data["name"] = name
+        data.pop("id", None)
+        app = self.config.add_app(data)
+        self._refresh_views()
+        self.go_to(0)
+        self.show_toast(f"«{app['name']}» добавлен на главную", "success")
+
+    def _on_library_add(self, entry: dict[str, Any]) -> None:
+        path = str(entry.get("path") or "")
+        existing = self.config.find_app_by_path(path)
+        if existing is not None:
+            self.show_toast(f"«{existing.get('name')}» уже есть на главной", "info")
+            self.library_page.on_library_changed()
+            return
+        data = {
+            "name": entry.get("name"),
+            "path": path,
+            "args": entry.get("args") or "",
+            "process": entry.get("process") or "",
+            "category": guess_category(str(entry.get("name") or "")),
+            "source": "library",
+            "close_mode": "soft",
+            "autostart": False,
+        }
+        app = self.config.add_app(data)
+        self._refresh_views()
+        self.show_toast(f"«{app['name']}» добавлен на главную", "success")
+
+    def _on_edit_app(self, app_id: str) -> None:
+        if app_id in self._busy or app_id in self._awaiting:
+            self.show_toast("Дождитесь завершения операции с приложением", "info")
+            return
+        app = self.config.get_app(app_id)
+        if app is None:
+            return
+        dialog = AppEditorDialog(self, app=app, dark=bool(self.theme.get("dark", True)), theme=self.theme)
+        if dialog.exec() != AppEditorDialog.Accepted:
+            return
+        data = dialog.result_data()
+        updated = self.config.update_app(app_id, data)
+        if updated is not None:
+            invalidate_snapshot()
+            self._refresh_views()
+            self.show_toast(f"«{updated['name']}»: изменения сохранены", "success")
+
+    def _on_remove_app(self, app_id: str) -> None:
+        if app_id in self._busy or app_id in self._awaiting:
+            self.show_toast("Дождитесь завершения операции с приложением", "info")
+            return
+        app = self.config.get_app(app_id)
+        if app is None:
+            return
+        used = sum(1 for s in self.config.scenarios() if any(a.get("app_id") == app_id for a in s.get("actions", [])))
+        message = f"Плитка «{app.get('name')}» будет удалена с главной."
+        if used:
+            message += f"\nОна также исчезнет из действий сценариев (затронуто сценариев: {used}). Сами сценарии останутся."
+        if not confirm(self, "Удалить плитку?", message, confirm_text="Удалить плитку", danger=True):
+            return
+        for sid, launched in list(self._scenario_active.items()):
+            if app_id in launched:
+                launched.remove(app_id)
+                if not launched:
+                    self._scenario_active.pop(sid, None)
+        if self.config.remove_app(app_id):
+            self._busy.pop(app_id, None)
+            self._awaiting.pop(app_id, None)
+            self._refresh_views()
+            self.show_toast(f"«{app.get('name')}» удалён с главной", "info")
+
+    def _on_open_folder(self, app_id: str) -> None:
+        app = self.config.get_app(app_id)
+        if app is None:
+            return
+        from ui.widgets import open_folder
+
+        open_folder(str(app.get("path") or ""))
+
+    def _ensure_windows_autostart(self) -> bool:
+        if autostart_lib.is_autostart_enabled():
+            return True
+        ok, message = autostart_lib.enable_autostart()
+        if ok:
+            self.config.update_settings(run_at_startup=True)
+            self.settings_page.refresh_autostart_state()
+            return True
+        self.show_toast(f"Не удалось включить автозапуск Slotar: {message}", "error", 5600)
+        return False
+
+    def _on_autostart_requested(self, app_id: str, checked: bool) -> None:
+        app = self.config.get_app(app_id)
+        if app is None:
+            return
+        if checked and not self._ensure_windows_autostart():
+            self.home_page.refresh_apps()
+            return
+        updated = self.config.update_app(app_id, {"autostart": bool(checked)})
+        self.home_page.refresh_apps()
+        if updated is not None:
+            if checked:
+                self.show_toast(f"«{updated['name']}» будет открываться при входе в Windows", "success")
+            else:
+                self.show_toast(f"«{updated['name']}» больше не открывается при входе в Windows", "info")
+
+    def _on_toggle_app(self, app_id: str) -> None:
+        if app_id in self._busy or app_id in self._awaiting:
+            return
+        app = self.config.get_app(app_id)
+        if app is None:
+            return
+        path = str(app.get("path") or "").strip()
+        if not path or not Path(path).exists():
+            self.show_toast(f"Файл «{app.get('name')}» не найден. Нажмите на плитку, чтобы изменить путь.", "error", 5000)
+            self._on_edit_app(app_id)
+            return
+        state = self._states.get(app_id) or app_state(app, self._tracker, use_marker=False)
+        action = "close" if state.get("running") else "launch"
+        self._busy[app_id] = action
+        self.home_page.set_tile_busy(app_id, action)
+        soft = bool(self.config.settings().get("soft_close", True))
+
+        def worker() -> None:
+            try:
+                if action == "close":
+                    close_app(app, self._tracker, soft=soft)
+                else:
+                    launch_app(app, self._tracker)
+                self.app_op_finished.emit(app_id, action, True, "")
+            except Exception as exc:
+                self.app_op_finished.emit(app_id, action, False, str(exc))
+
+        threading.Thread(target=worker, name=f"slotar-app-{app_id}", daemon=True).start()
+
+    def _on_app_op_finished(self, app_id: str, action: str, ok: bool, message: str) -> None:
+        app = self.config.get_app(app_id)
+        name = str(app.get("name") if app else "Приложение")
+        if action == "launch":
+            if ok:
+                self.config.register_launches(1)
+                self._awaiting[app_id] = {"mode": "launch", "until": time.time() + 7.0}
+                self.show_toast(f"«{name}» запускается…", "success")
+            else:
+                self._busy.pop(app_id, None)
+                self.home_page.set_tile_busy(app_id, None)
+                self.show_toast(f"Не удалось запустить «{name}»: {message}", "error", 5600)
+        else:
+            self._busy.pop(app_id, None)
+            self.home_page.set_tile_busy(app_id, None)
+            if ok:
+                self.show_toast(f"«{name}» выключен", "success")
+            else:
+                self.show_toast(f"Не удалось выключить «{name}»: {message}", "error", 5600)
+        invalidate_snapshot()
+        self._refresh_states()
+
+    # ======================================================================
+    # «Выключить всё»
+    # ======================================================================
+    def _on_stop_all(self) -> None:
+        if self._stop_all_running:
+            return
+        running_apps = [a for a in self.config.apps() if (self._states.get(str(a["id"])) or {}).get("running")]
+        if not running_apps:
+            self.show_toast("Сейчас нет запущенных приложений", "info")
+            return
+        if len(running_apps) > 1 or self.isVisible():
+            if not confirm(
+                self,
+                "Выключить все приложения?",
+                f"Будет выполнено закрытие приложений: {len(running_apps)}. Приложения получат сигнал мягкого закрытия, чтобы успеть сохранить данные.",
+                confirm_text="Выключить всё",
+                danger=True,
+            ):
+                return
+        self._stop_all_running = True
+        total = len(running_apps)
+        for app in running_apps:
+            app_id = str(app["id"])
+            if app_id not in self._busy and app_id not in self._awaiting:
+                self._busy[app_id] = "close"
+                self.home_page.set_tile_busy(app_id, "close")
+        soft = bool(self.config.settings().get("soft_close", True))
+
+        def worker() -> None:
+            errors: list[str] = []
+            closed = 0
+            for app in running_apps:
+                try:
+                    close_app(app, self._tracker, soft=soft)
+                    closed += 1
+                except Exception as exc:
+                    errors.append(f"{app.get('name')}: {exc}")
+            self.stop_all_finished.emit({"total": total, "closed": closed, "errors": errors})
+
+        threading.Thread(target=worker, name="slotar-stop-all", daemon=True).start()
+
+    def _on_stop_all_finished(self, payload: Any) -> None:
+        self._stop_all_running = False
+        data = dict(payload or {})
+        for app in self.config.apps():
+            app_id = str(app["id"])
+            if self._busy.get(app_id) == "close":
+                self._busy.pop(app_id, None)
+                self.home_page.set_tile_busy(app_id, None)
+        errors = data.get("errors") or []
+        if errors:
+            self.show_toast(f"Выключено приложений: {data.get('closed', 0)}. Ошибки: {errors[0]}", "warning", 5600)
+        else:
+            self.show_toast(f"Все приложения выключены ({data.get('closed', 0)})", "success")
+        invalidate_snapshot()
+        self._refresh_states()
+
+    # ======================================================================
+    # Сценарии
+    # ======================================================================
+    def _on_create_scenario(self) -> None:
+        if not self.config.apps():
+            self.show_toast("Сначала добавьте хотя бы одно приложение на главную — затем создадим сценарий", "info", 4600)
+            return
+        dialog = ScenarioEditorDialog(
+            self, self.config.apps(), scenario=None, dark=bool(self.theme.get("dark", True)), theme=self.theme
+        )
+        if dialog.exec() != ScenarioEditorDialog.Accepted:
+            return
+        data = dialog.result_data()
+        data.pop("id", None)
+        if data.get("autostart") and not self._ensure_windows_autostart():
+            data["autostart"] = False
+        scenario = self.config.add_scenario(data)
+        self._refresh_views()
+        self.go_to(1)
+        self.show_toast(f"Сценарий «{scenario['name']}» создан", "success")
+
+    def _on_edit_scenario(self, scenario_id: str) -> None:
+        if scenario_id in self._scenario_running or scenario_id in self._scenario_stopping:
+            self.show_toast("Дождитесь завершения выполнения сценария", "info")
+            return
+        scenario = self.config.get_scenario(scenario_id)
+        if scenario is None:
+            return
+        if not self.config.apps():
+            self.show_toast("На главной нет приложений — добавьте их, чтобы наполнить сценарий", "info")
+            return
+        dialog = ScenarioEditorDialog(
+            self, self.config.apps(), scenario=scenario, dark=bool(self.theme.get("dark", True)), theme=self.theme
+        )
+        if dialog.exec() != ScenarioEditorDialog.Accepted:
+            return
+        data = dialog.result_data()
+        if data.get("autostart") and not self._ensure_windows_autostart():
+            data["autostart"] = False
+        updated = self.config.update_scenario(scenario_id, data)
+        self._refresh_views()
+        if updated is not None:
+            self.show_toast(f"Сценарий «{updated['name']}» сохранён", "success")
+
+    def _on_delete_scenario(self, scenario_id: str) -> None:
+        if scenario_id in self._scenario_running or scenario_id in self._scenario_stopping:
+            self.show_toast("Нельзя удалить сценарий, пока он выполняется", "info")
+            return
+        scenario = self.config.get_scenario(scenario_id)
+        if scenario is None:
+            return
+        if not confirm(
+            self,
+            "Удалить сценарий?",
+            f"Сценарий «{scenario.get('name')}» будет удалён. Приложения на главной останутся на месте.",
+            confirm_text="Удалить сценарий",
+            danger=True,
+        ):
+            return
+        self.config.remove_scenario(scenario_id)
+        self._scenario_active.pop(scenario_id, None)
+        self._refresh_views()
+        self.show_toast(f"Сценарий «{scenario.get('name')}» удалён", "info")
+
+    def _run_scenario(self, scenario_id: str) -> None:
+        if scenario_id in self._scenario_running or scenario_id in self._scenario_stopping:
+            return
+        scenario = self.config.get_scenario(scenario_id)
+        if scenario is None:
+            return
+        if not scenario.get("actions"):
+            self.show_toast("В сценарии нет действий — отредактируйте его", "warning")
+            return
+        apps_by_id = {str(a["id"]): dict(a) for a in self.config.apps()}
+        self._scenario_running.add(scenario_id)
+        self.scenarios_page.set_scenario_state(scenario_id, "running", "Выполняем действия…")
+
+        def worker() -> None:
+            result = scenario_core.execute_scenario_actions(scenario, apps_by_id, self._tracker)
+            self.scenario_run_finished.emit(scenario_id, result)
+
+        threading.Thread(target=worker, name=f"slotar-scenario-{scenario_id}", daemon=True).start()
+
+    def _on_scenario_run_finished(self, scenario_id: str, result: Any) -> None:
+        self._scenario_running.discard(scenario_id)
+        data = dict(result or {})
+        scenario = self.config.get_scenario(scenario_id)
+        launched = [str(x) for x in (data.get("launched") or [])]
+        errors = list(data.get("errors") or [])
+        if launched:
+            self.config.register_launches(len(launched))
+        if scenario is None:
+            self.scenarios_page.set_scenario_state(scenario_id, "idle")
+            self._refresh_states()
+            return
+        name = str(scenario.get("name") or "Сценарий")
+        if not errors:
+            if launched:
+                self.show_toast(f"Сценарий «{name}» выполнен: запущено приложений — {len(launched)}", "success")
+            else:
+                self.show_toast(f"Сценарий «{name}» выполнен", "success")
+        elif launched:
+            self.show_toast(f"Сценарий «{name}» выполнен с замечаниями: {errors[0]}", "warning", 5600)
+        else:
+            self.show_toast(f"Сценарий «{name}» не выполнен: {errors[0]}", "error", 6000)
+
+        if bool(scenario.get("auto_close")) and launched:
+            self._scenario_active[scenario_id] = launched
+            self.scenarios_page.set_scenario_state(
+                scenario_id, "active", f"Запущено приложений: {len(launched)} · нажмите, чтобы выключить"
+            )
+        else:
+            self.scenarios_page.set_scenario_state(scenario_id, "idle")
+        invalidate_snapshot()
+        self._refresh_states()
+        if bool(scenario.get("minimize_after")) and not errors:
+            QTimer.singleShot(700, self.hide_to_tray)
+
+    def _stop_scenario(self, scenario_id: str) -> None:
+        if scenario_id in self._scenario_running or scenario_id in self._scenario_stopping:
+            return
+        launched_ids = list(self._scenario_active.get(scenario_id) or [])
+        scenario = self.config.get_scenario(scenario_id) or {"id": scenario_id, "name": "Сценарий"}
+        if not launched_ids:
+            self._scenario_active.pop(scenario_id, None)
+            self.scenarios_page.set_scenario_state(scenario_id, "idle")
+            return
+        self._scenario_stopping.add(scenario_id)
+        self.scenarios_page.set_scenario_state(scenario_id, "running", "Останавливаем запущенные приложения…")
+        apps_by_id = {str(a["id"]): dict(a) for a in self.config.apps()}
+        soft = bool(self.config.settings().get("soft_close", True))
+
+        def worker() -> None:
+            errors: list[str] = []
+            closed = 0
+            for app_id in launched_ids:
+                app = apps_by_id.get(app_id)
+                if app is None:
+                    continue
+                try:
+                    close_app(app, self._tracker, soft=soft)
+                    closed += 1
+                except Exception as exc:
+                    errors.append(f"{app.get('name')}: {exc}")
+            self.scenario_stop_finished.emit(scenario_id, {"errors": errors, "closed": closed})
+
+        threading.Thread(target=worker, name=f"slotar-scenario-stop-{scenario_id}", daemon=True).start()
+
+    def _on_scenario_stop_finished(self, scenario_id: str, result: Any) -> None:
+        self._scenario_stopping.discard(scenario_id)
+        self._scenario_active.pop(scenario_id, None)
+        self.scenarios_page.set_scenario_state(scenario_id, "idle")
+        scenario = self.config.get_scenario(scenario_id)
+        name = str(scenario.get("name") if scenario else "Сценарий")
+        errors = list((result or {}).get("errors") or [])
+        if errors:
+            self.show_toast(f"Сценарий «{name}» остановлен с замечаниями: {errors[0]}", "warning", 5600)
+        else:
+            self.show_toast(f"Сценарий «{name}» остановлен: приложения выключены", "success")
+        invalidate_snapshot()
+        self._refresh_states()
+
+    # ======================================================================
+    # Автозапуск приложений и сценариев при входе в Windows
+    # ======================================================================
+    def run_autostart_tasks(self) -> None:
+        if self._autostart_started:
+            return
+        self._autostart_started = True
+        apps = [dict(a) for a in self.config.apps() if a.get("autostart")]
+        scenarios = [
+            dict(s) for s in self.config.scenarios() if s.get("autostart") and s.get("actions")
+        ]
+        if not apps and not scenarios:
+            return
+        log.info("Автозапуск: приложений %s, сценариев %s", len(apps), len(scenarios))
+
+        def worker() -> None:
+            launched_apps = 0
+            errors: list[str] = []
+            for app in apps:
+                try:
+                    if not app_state(app, self._tracker, use_marker=False).get("running"):
+                        launch_app(app, self._tracker)
+                        launched_apps += 1
+                except Exception as exc:
+                    errors.append(f"{app.get('name')}: {exc}")
+                time.sleep(0.45)
+            apps_by_id = {str(a["id"]): dict(a) for a in self.config.apps()}
+            scenario_results: list[dict[str, Any]] = []
+            for scenario in scenarios:
+                res = scenario_core.execute_scenario_actions(scenario, apps_by_id, self._tracker)
+                scenario_results.append({"id": str(scenario["id"]), "name": scenario.get("name", ""), "res": res})
+            self.autostart_finished.emit(
+                {"launched_apps": launched_apps, "scenario_results": scenario_results, "errors": errors}
+            )
+
+        threading.Thread(target=worker, name="slotar-autostart", daemon=True).start()
+
+    def _on_autostart_finished(self, payload: Any) -> None:
+        data = dict(payload or {})
+        total_launched = int(data.get("launched_apps") or 0)
+        errors: list[str] = list(data.get("errors") or [])
+        for item in data.get("scenario_results") or []:
+            sid = str(item.get("id") or "")
+            res = dict(item.get("res") or {})
+            scenario = self.config.get_scenario(sid)
+            launched = [str(x) for x in (res.get("launched") or [])]
+            total_launched += len(launched)
+            errors.extend(res.get("errors") or [])
+            if scenario is not None and scenario.get("auto_close") and launched:
+                self._scenario_active[sid] = launched
+                self.scenarios_page.set_scenario_state(
+                    sid, "active", f"Запущено приложений: {len(launched)} · нажмите, чтобы выключить"
+                )
+        if total_launched:
+            self.config.register_launches(total_launched)
+        invalidate_snapshot()
+        self._refresh_states()
+        self._tick()
+        if errors:
+            log.warning("Автозапуск завершён с замечаниями: %s", errors[0])
+            if self.isVisible():
+                self.show_toast(f"Автозапуск завершён с замечаниями: {errors[0]}", "warning", 5600)
+            elif self._tray is not None and self.config.settings().get("tray_notifications", True):
+                self._tray.showMessage("Slotar: автозапуск", f"Есть замечания: {errors[0]}", QSystemTrayIcon.Warning, 6000)
+        else:
+            log.info("Автозапуск выполнен, запущено приложений: %s", total_launched)
+            if not self.isVisible() and total_launched and self._tray is not None and self.config.settings().get("tray_notifications", True):
+                self._tray.showMessage(
+                    "Slotar: автозапуск выполнен",
+                    f"Запущено приложений: {total_launched}",
+                    QSystemTrayIcon.Information,
+                    4500,
+                )
+
+    # ======================================================================
+    # Всплывающие сообщения
+    # ======================================================================
+    def show_toast(self, text: str, kind: str = "info", timeout_ms: int = 3200) -> None:
+        self._toast.show_message(str(text), kind, timeout_ms)
+        self._toast.raise_()
+
+    # ======================================================================
+    # Окно: геометрия, без рамки, трей, закрытие
+    # ======================================================================
+    def _restore_geometry(self) -> None:
+        try:
+            win = dict(self.config.settings().get("window") or {})
+        except Exception:
+            win = {}
+        app = QApplication.instance()
+        screen = app.primaryScreen() if app is not None else None
+        avail = screen.availableGeometry() if screen is not None else None
+        width = int(win.get("w") or 1320)
+        height = int(win.get("h") or 840)
+        if avail is not None:
+            width = min(width, max(1020, avail.width() - 30))
+            height = min(height, max(660, avail.height() - 30))
+        width = max(1020, width)
+        height = max(660, height)
+        self._normal_size = QSize(width, height)
+        x = win.get("x")
+        y = win.get("y")
+        visible = False
+        if x is not None and y is not None and avail is not None:
+            rect_x, rect_y = int(x), int(y)
+            candidate = avail.adjusted(-80, -40, 80, 40)
+            visible = candidate.intersects(QRectF(rect_x, rect_y, width, height).toRect())
+        if not visible:
+            if avail is not None:
+                rect_x = avail.x() + max(0, (avail.width() - width) // 2)
+                rect_y = avail.y() + max(0, (avail.height() - height) // 2)
+            else:
+                rect_x, rect_y = 80, 60
+        self._was_maximized = bool(win.get("maximized", False))
+        self.setGeometry(int(rect_x), int(rect_y), int(width), int(height))
+
+    def _save_geometry(self) -> None:
+        if not self._initialized:
+            return
+        try:
+            maximized = self.isMaximized() or (not self.isVisible() and self._was_maximized)
+            if self.isMaximized():
+                normal = self.normalGeometry()
+                x, y, w, h = normal.x(), normal.y(), normal.width(), normal.height()
+            elif not self.isVisible():
+                geo = self.geometry()
+                x, y, w, h = geo.x(), geo.y(), geo.width(), geo.height()
+            else:
+                geo = self.geometry()
+                x, y, w, h = geo.x(), geo.y(), geo.width(), geo.height()
+            if w < 400 or h < 300:
+                return
+            self.config.update_settings(window={"x": int(x), "y": int(y), "w": int(w), "h": int(h), "maximized": bool(maximized)})
+        except Exception:
+            pass
+
+    def _toggle_maximize(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            if self.isMinimized():
+                self.showNormal()
+            self.showMaximized()
+        QTimer.singleShot(0, self._sync_maximized)
+
+    def _sync_maximized(self) -> None:
+        maximized = self.isMaximized()
+        if self.isVisible():
+            self._was_maximized = maximized
+        for widget in (self._root, self._titlebar, self._sidebar):
+            widget.setProperty("maximized", "true" if maximized else "false")
+            repolish(widget)
+        self._titlebar.set_maximized(maximized)
+        QTimer.singleShot(0, self._position_overlays)
+
+    def _position_overlays(self) -> None:
+        rect = self._root.rect()
+        self._grip.move(max(0, rect.width() - self._grip.width() - 4), max(0, rect.height() - self._grip.height() - 4))
+        self._grip.raise_()
+        if self._toast.isVisible():
+            self._toast._reposition()
+            self._toast.raise_()
+
+    def _frameless_hit_test(self, message: int) -> int:
+        """Вычисляет зону изменения размера безрамного окна по сообщению WM_NCHITTEST."""
+        if self.isMaximized():
+            return 0
+        import ctypes.wintypes as wintypes
+
+        msg = wintypes.MSG.from_address(int(message))
+        if msg.message != 0x0084:  # WM_NCHITTEST
+            return 0
+        gx = int(ctypes.c_short(msg.lParam & 0xFFFF).value)
+        gy = int(ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value)
+        pos = self.mapFromGlobal(QPoint(gx, gy))
+        border = 6
+        left = pos.x() < border
+        right = pos.x() > self.width() - border
+        top = pos.y() < border
+        bottom = pos.y() > self.height() - border
+        if left and top:
+            return 13  # HTTOPLEFT
+        if right and top:
+            return 14  # HTTOPRIGHT
+        if left and bottom:
+            return 16  # HTBOTTOMLEFT
+        if right and bottom:
+            return 17  # HTBOTTOMRIGHT
+        if left:
+            return 10  # HTLEFT
+        if right:
+            return 11  # HTRIGHT
+        if top:
+            return 12  # HTTOP
+        if bottom:
+            return 15  # HTBOTTOM
+        return 0
+
+    def nativeEvent(self, eventType, message):  # noqa: N802
+        """Возвращает стандартные зоны изменения размера безрамного окна (края и углы)."""
+        try:
+            raw = eventType.data() if hasattr(eventType, "data") else eventType
+            if isinstance(raw, memoryview):
+                raw = raw.tobytes()
+            if raw == b"windows_generic_MSG":
+                hit = self._frameless_hit_test(message)
+                if hit:
+                    return True, hit
+        except Exception:
+            pass
+        return super().nativeEvent(eventType, message)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._position_overlays)
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            QTimer.singleShot(0, self._sync_maximized)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._sync_maximized)
+
+    def show_window(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            if self._was_maximized:
+                self.showMaximized()
+            else:
+                self.show()
+        self.raise_()
+        self.activateWindow()
+        QTimer.singleShot(0, self._sync_maximized)
+
+    def hide_to_tray(self) -> None:
+        if self._tray is None:
+            self.showMinimized()
+            return
+        self._was_maximized = self.isMaximized()
+        self._save_geometry()
+        self.hide()
+
+    def handle_instance_message(self, message: str) -> None:
+        message = str(message or "").strip().lower()
+        if message == "autostart":
+            self.run_autostart_tasks()
+        elif message in ("show", ""):
+            self.show_window()
+        elif message == "ping":
+            pass
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self._force_quit:
+            self._save_geometry()
+            event.accept()
+            return
+        self._save_geometry()
+        if self.config.settings().get("minimize_to_tray", True) and self._tray is not None:
+            event.ignore()
+            self._was_maximized = self.isMaximized()
+            self.hide()
+            if not self._close_notice_shown and self.config.settings().get("tray_notifications", True):
+                self._close_notice_shown = True
+                self._tray.showMessage(
+                    "Slotar свёрнут в трей",
+                    "Приложения продолжают работать. Нажмите на иконку в трее, чтобы открыть пульт; выход — через её меню.",
+                    QSystemTrayIcon.Information,
+                    4200,
+                )
+            return
+        event.accept()
+        QApplication.instance().quit()
+
+    def quit_application(self) -> None:
+        self._force_quit = True
+        self._save_geometry()
+        self._tick_timer.stop()
+        if self._tray is not None:
+            self._tray.hide()
+        self.close()
+        QApplication.instance().quit()
+
+    # ======================================================================
+    # Запуск окна
+    # ======================================================================
+    def begin(self, start_minimized: bool = False) -> None:
+        if start_minimized and self._tray is not None:
+            self._was_maximized = bool(self._was_maximized)
+            self.hide()
+            QTimer.singleShot(1800, self.run_autostart_tasks)
+        else:
+            if self._was_maximized:
+                self.showMaximized()
+            else:
+                self.show()
+            QTimer.singleShot(0, self._sync_maximized)
+        self._auto_check_timer.start()

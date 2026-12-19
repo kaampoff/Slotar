@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Сборка
+build/
+dist/
+installer/Output/
+*.spec
+
+# Локальное состояние релизов и логи
+.release_state.json
+*.log
+
+# IDE / OS
+.idea/
+.vs/
+Thumbs.db
+desktop.ini

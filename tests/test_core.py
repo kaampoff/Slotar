@@ -1,0 +1,323 @@
+"""Юнит-тесты ядра Slotar (без запуска реального окна и без прав администратора).
+
+Запуск:  .venv\\Scripts\\python.exe -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+# Изолируем данные от реального профиля пользователя.
+_TMP = tempfile.mkdtemp(prefix="slotar-tests-")
+os.environ.setdefault("SLOTAR_DATA_DIR", _TMP)
+
+from core import autostart, config as config_mod, scenarios, themes, updater  # noqa: E402
+from core.config import ConfigStore, normalize_app, normalize_scenario, split_processes  # noqa: E402
+
+
+class VersionAndUpdateTests(unittest.TestCase):
+    def test_parse_and_compare_versions(self):
+        self.assertEqual(updater.parse_version("v1.2.3"), (1, 2, 3))
+        self.assertFalse(updater.is_newer("1.0.0", "1.0.0"))
+        self.assertTrue(updater.is_newer("1.0.1", "1.0.0"))
+        self.assertTrue(updater.is_newer("1.10.0", "1.9.9"))
+        self.assertFalse(updater.is_newer("1.0", "1.0.0"))
+        self.assertTrue(updater.is_newer("2.0", "1.9.9"))
+
+    def test_sha256_from_notes_and_asset_digest(self):
+        digest = "a" * 64
+        self.assertEqual(updater.parse_sha256(f"Notes\nSHA256: {digest}"), digest)
+        self.assertEqual(updater.parse_sha256("", {"digest": f"sha256:{digest}"}), digest)
+        self.assertEqual(updater.parse_sha256("no hash here"), "")
+
+    def test_pick_installer_asset_prefers_setup(self):
+        assets = [
+            {"name": "readme.txt", "browser_download_url": "x"},
+            {"name": "Portable.zip", "browser_download_url": "y"},
+            {"name": "SlotarSetup.exe", "browser_download_url": "z"},
+        ]
+        self.assertEqual(updater.pick_installer_asset(assets)["name"], "SlotarSetup.exe")
+        self.assertIsNone(updater.pick_installer_asset([{"name": "readme.txt"}]))
+
+    def test_installer_command_has_silent_restart_flags(self):
+        cmd = updater.installer_command(Path("C:/Temp/SlotarSetup.exe"), restart=True)
+        self.assertIn("/VERYSILENT", cmd)
+        self.assertIn("/RESTART=1", cmd)
+        self.assertIn("/FORCECLOSEAPPLICATIONS", cmd)
+
+    def test_check_for_update_with_mocked_release(self):
+        digest = "b" * 64
+        release = {
+            "tag_name": "v1.2.0",
+            "body": f"## Что нового\n- Тест\n\nSHA256: {digest}",
+            "html_url": "https://github.com/kaampoff/Slotar/releases/tag/v1.2.0",
+            "published_at": "2026-12-19T00:00:00Z",
+            "assets": [{"name": "SlotarSetup.exe", "browser_download_url": "https://example.test/SlotarSetup.exe", "size": 1234}],
+        }
+        with mock.patch.object(updater, "get_latest_release", return_value=release):
+            info = updater.check_for_update("kaampoff/Slotar", "1.0.0")
+        self.assertIsNotNone(info)
+        self.assertEqual(info["version"], "1.2.0")
+        self.assertEqual(info["sha256"], digest)
+        with mock.patch.object(updater, "get_latest_release", return_value=release):
+            self.assertIsNone(updater.check_for_update("kaampoff/Slotar", "1.2.0"))
+
+    def test_download_rejects_bad_checksum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            source = tmp_path / "payload.bin"
+            source.write_bytes(b"not an installer")
+            info = {
+                "version": "1.2.0",
+                "url": source.as_uri(),
+                "sha256": "0" * 64,
+                "size": source.stat().st_size,
+            }
+            # urlopen не умеет file://, поэтому подменяем его минимальной обёрткой.
+            class Response:
+                def __init__(self, data: bytes):
+                    self._data = data
+                    self.headers = {"Content-Length": str(len(data))}
+
+                def read(self, n: int = -1) -> bytes:
+                    if not self._data:
+                        return b""
+                    chunk, self._data = self._data[:n], self._data[n:]
+                    return chunk
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            with mock.patch("urllib.request.urlopen", return_value=Response(source.read_bytes())):
+                with self.assertRaises(updater.UpdateError):
+                    updater.download_update(info, tmp_path / "updates")
+            self.assertFalse(any((tmp_path / "updates").glob("*.exe")))
+
+    def test_download_without_sha_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(updater.UpdateError):
+                updater.download_update({"version": "1.0.0", "url": "https://example.test/x.exe", "sha256": ""}, Path(tmp))
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ConfigStore(Path(self.tmp.name) / "config.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_processes_normalization(self):
+        self.assertEqual(split_processes("Notepad; chrome.exe, notepad"), ["notepad.exe", "chrome.exe"])
+        self.assertEqual(split_processes(""), [])
+
+    def test_app_crud_and_scenario_cleanup(self):
+        app = self.store.add_app({"name": "Блокнот", "path": r"C:\Windows\System32\notepad.exe", "process": "notepad"})
+        self.assertEqual(app["process"], "notepad.exe")
+        self.assertEqual(app["category"], "Другое")
+        self.assertEqual(app["close_mode"], "soft")
+
+        scenario = self.store.add_scenario(
+            {
+                "name": "Тест",
+                "actions": [
+                    {"app_id": app["id"], "action": "launch", "delay": 0.5},
+                    {"app_id": "missing", "action": "close", "delay": 0},
+                ],
+            }
+        )
+        self.assertEqual(len(scenario["actions"]), 2)
+        self.assertEqual(self.store.get_app(app["id"])["name"], "Блокнот")
+
+        updated = self.store.update_app(app["id"], {"autostart": True, "category": "Работа"})
+        self.assertTrue(updated["autostart"])
+        self.assertEqual(updated["category"], "Работа")
+
+        self.assertTrue(self.store.remove_app(app["id"]))
+        self.assertEqual(self.store.scenarios()[0]["actions"], [])
+        self.assertEqual(self.store.scenarios()[0]["name"], "Тест")
+
+        self.assertTrue(self.store.remove_scenario(scenario["id"]))
+        self.assertEqual(self.store.scenarios(), [])
+
+    def test_config_survives_reload(self):
+        self.store.update_settings(theme="aurora", animation_intensity=120)
+        self.store.register_launches(3)
+        self.store.save()
+        reloaded = ConfigStore(Path(self.tmp.name) / "config.json")
+        self.assertEqual(reloaded.settings()["theme"], "aurora")
+        self.assertEqual(reloaded.settings()["animation_intensity"], 120)
+        self.assertEqual(reloaded.stats()["launches_today"], 3)
+        self.assertEqual(reloaded.stats()["total_launches"], 3)
+
+    def test_broken_config_is_backed_up(self):
+        path = Path(self.tmp.name) / "config.json"
+        path.write_text("{broken json", encoding="utf-8")
+        store = ConfigStore(path)
+        self.assertEqual(store.apps(), [])
+        backups = list(Path(self.tmp.name).glob("config.broken-*.json"))
+        self.assertEqual(len(backups), 1)
+
+    def test_batch_process_auto_empty(self):
+        app = normalize_app({"name": "Скрипт", "path": r"C:\temp\run.bat"})
+        self.assertEqual(app["process"], "")
+        self.assertFalse(normalize_scenario({"actions": [{"app_id": "x", "action": "invalid", "delay": -3}]})["actions"][0]["action"] == "invalid")
+        self.assertEqual(normalize_scenario({"actions": [{"app_id": "x", "action": "launch", "delay": 500}]})["actions"][0]["delay"], 60.0)
+
+
+class ThemeTests(unittest.TestCase):
+    def test_ten_builtin_themes_with_valid_colors(self):
+        self.assertGreaterEqual(len(themes.BUILTIN_THEMES), 10)
+        ids = set()
+        for theme in themes.BUILTIN_THEMES:
+            self.assertNotIn(theme["id"], ids)
+            ids.add(theme["id"])
+            for key in themes.COLOR_KEYS:
+                self.assertRegex(theme["colors"][key], r"^#[0-9a-f]{6}$")
+            self.assertNotIn("animation", theme)
+            self.assertNotIn("description", theme)
+            resolved = themes.resolve_colors(theme)
+            self.assertIn("accent_hover", resolved)
+            self.assertIn("panel_hover", resolved)
+
+    def test_roundtrip_custom_theme(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(themes, "themes_dir", return_value=Path(tmp)):
+            source = themes.make_custom_copy(themes.BUILTIN_THEMES[0], "Моя тема")
+            source["colors"]["accent"] = "#00ffaa"
+            saved = themes.save_custom_theme(source)
+            self.assertTrue(saved["id"].startswith("custom-"))
+            loaded = themes.get_theme(saved["id"])
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded["colors"]["accent"], "#00ffaa")
+            self.assertEqual(loaded["name"], "Моя тема")
+            self.assertTrue(themes.delete_custom_theme(saved["id"]))
+            self.assertIsNone(themes.get_theme(saved["id"]))
+            self.assertFalse(themes.delete_custom_theme("slotar-neon"))
+
+    def test_export_import_and_validation(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(themes, "themes_dir", return_value=Path(tmp) / "themes"):
+            path = Path(tmp) / "theme.json"
+            themes.export_theme(themes.BUILTIN_THEMES[3], path)
+            imported = themes.import_theme(path)
+            self.assertNotEqual(imported["id"], themes.BUILTIN_THEMES[3]["id"])
+            saved = themes.save_custom_theme(imported)
+            self.assertTrue(saved["id"].startswith("custom-"))
+            with self.assertRaises(ValueError):
+                themes.normalize_theme({"name": "Bad", "colors": {"bg": "red"}})
+
+    def test_radius_limit(self):
+        data = themes.make_custom_copy(themes.BUILTIN_THEMES[0], "Limits")
+        data["radius"] = 999
+        normalized = themes.normalize_theme(data)
+        self.assertEqual(normalized["radius"], 28)
+        self.assertNotIn("bg_opacity", normalized)
+
+
+class ScenarioExecutionTests(unittest.TestCase):
+    def test_sequence_respects_order_delays_and_skips_running(self):
+        apps = {
+            "a": {"id": "a", "name": "A", "path": "a.exe", "process": "a.exe"},
+            "b": {"id": "b", "name": "B", "path": "b.exe", "process": "b.exe"},
+        }
+        scenario = {
+            "actions": [
+                {"app_id": "a", "action": "launch", "delay": 0.2},
+                {"app_id": "missing", "action": "launch", "delay": 0},
+                {"app_id": "b", "action": "close", "delay": 0},
+            ]
+        }
+        calls: list[tuple] = []
+
+        def fake_state(app, tracker=None, use_marker=False):
+            return {"running": False}
+
+        def fake_launch(app, tracker=None):
+            calls.append(("launch", app["id"]))
+
+        def fake_close(app, tracker=None, soft=True):
+            calls.append(("close", app["id"], soft))
+
+        with mock.patch.object(scenarios, "app_state", side_effect=fake_state), \
+             mock.patch.object(scenarios, "launch_app", side_effect=fake_launch), \
+             mock.patch.object(scenarios, "close_app", side_effect=fake_close), \
+             mock.patch("time.sleep") as sleep:
+            result = scenarios.execute_scenario_actions(scenario, apps)
+        self.assertEqual(result["launched"], ["a"])
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertIn("не найдено", result["errors"][0])
+        self.assertEqual([c[0] for c in calls], ["launch", "close"])
+        sleep.assert_called_once_with(0.2)
+
+    def test_already_running_launch_not_duplicated(self):
+        apps = {"a": {"id": "a", "name": "A", "path": "a.exe", "process": "a.exe"}}
+        scenario = {"actions": [{"app_id": "a", "action": "launch", "delay": 0}]}
+        with mock.patch.object(scenarios, "app_state", return_value={"running": True}), \
+             mock.patch.object(scenarios, "launch_app") as launch:
+            result = scenarios.execute_scenario_actions(scenario, apps)
+        launch.assert_not_called()
+        self.assertEqual(result["launched"], [])
+        self.assertEqual(result["executed"], 1)
+
+
+class AutostartTests(unittest.TestCase):
+    def test_task_xml_contains_required_settings(self):
+        xml = autostart.build_task_xml()
+        self.assertIn("<LogonTrigger>", xml)
+        self.assertIn("<RunLevel>HighestAvailable</RunLevel>", xml)
+        self.assertIn("--autostart", xml)
+        self.assertIn("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml)
+        self.assertIn("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", xml)
+        self.assertIn("Slotar Autostart", autostart.TASK_NAME)
+
+    def test_target_command_has_autostart_flag(self):
+        self.assertIn("--autostart", autostart.target_command())
+
+
+class ReleaseScriptTests(unittest.TestCase):
+    def test_bump_version(self):
+        import release
+
+        self.assertEqual(release.bump_version("1.0.0", "patch"), "1.0.1")
+        self.assertEqual(release.bump_version("1.0.0", "minor"), "1.1.0")
+        self.assertEqual(release.bump_version("1.9.9", "major"), "2.0.0")
+        self.assertEqual(release.bump_version("1.2", "patch"), "1.2.1")
+        self.assertEqual(release.version_key("1.10.0"), (1, 10, 0))
+        self.assertGreater(release.version_key("1.10.0"), release.version_key("1.9.9"))
+
+    def test_parse_github_slug(self):
+        import release
+
+        self.assertEqual(release.parse_github_slug("https://github.com/kaampoff/Slotar.git"), "kaampoff/Slotar")
+        self.assertEqual(release.parse_github_slug("git@github.com:kaampoff/Slotar.git"), "kaampoff/Slotar")
+        self.assertEqual(release.parse_github_slug("https://github.com/kaampoff/Slotar"), "kaampoff/Slotar")
+        self.assertEqual(release.parse_github_slug("not a url"), "")
+
+    def test_release_notes_keep_manual_text_and_strip_old_hash(self):
+        import release
+
+        digest = "c" * 64
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(release, "NOTES_FILE", Path(tmp) / "RELEASE_NOTES.md"):
+            notes_file = Path(tmp) / "RELEASE_NOTES.md"
+            notes_file.write_text("## Что нового\n\n- Новая функция\n", encoding="utf-8")
+            self.assertIn("Новая функция", release.resolve_notes("git", "2.0.0", {}))
+            notes_file.write_text(f"## Что нового\n\n- Новая функция\n\n---\nSHA256: {digest}\n", encoding="utf-8")
+            notes = release.resolve_notes("git", "2.0.0", {})
+            self.assertNotIn(digest, notes)
+            self.assertIn("Новая функция", notes)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,312 @@
+"""Плитка приложения с переключателем ВКЛ/ВЫКЛ."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QIcon
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.config import split_processes
+from core.icons import app_pixmap
+from core.processes import format_uptime
+from core.themes import resolve_colors
+from ui.icons import IconButton
+from ui.theme_manager import repolish
+from ui.widgets import Pill, ToggleSwitch
+
+
+class ElidedLabel(QLabel):
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(20)
+        self.setFullText(text)
+
+    def setFullText(self, text: str) -> None:  # noqa: N802
+        self._full = str(text or "")
+        self.setToolTip(self._full)
+        self._update_text()
+
+    def fullText(self) -> str:  # noqa: N802
+        return self._full
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._update_text()
+
+    def _update_text(self) -> None:
+        width = max(20, self.width() - 2)
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, width))
+
+
+class AppTile(QFrame):
+    toggle_requested = Signal(str)
+    edit_requested = Signal(str)
+    remove_requested = Signal(str)
+    autostart_requested = Signal(str, bool)
+    open_folder_requested = Signal(str)
+
+    def __init__(self, app: dict[str, Any], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("AppTile")
+        self.setProperty("_qss_dynamic", True)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(168)
+        self.setMaximumHeight(168)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setContextMenuPolicy(Qt.DefaultContextMenu)
+
+        self._app: dict[str, Any] = dict(app)
+        self._theme: dict[str, Any] = {}
+        self._visual_state = ""
+        self._busy_mode: str | None = None
+        self._info: dict[str, Any] = {"running": False}
+        self._icon_key = ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 13)
+        layout.setSpacing(7)
+
+        top = QHBoxLayout()
+        top.setSpacing(11)
+        self._icon_frame = QFrame(self)
+        self._icon_frame.setObjectName("TileIcon")
+        self._icon_frame.setFixedSize(48, 48)
+        icon_layout = QVBoxLayout(self._icon_frame)
+        icon_layout.setContentsMargins(0, 0, 0, 0)
+        icon_layout.setAlignment(Qt.AlignCenter)
+        self._icon_label = QLabel(self._icon_frame)
+        self._icon_label.setFixedSize(30, 30)
+        self._icon_label.setAlignment(Qt.AlignCenter)
+        icon_layout.addWidget(self._icon_label, 0, Qt.AlignCenter)
+        top.addWidget(self._icon_frame)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(2)
+        self._name = ElidedLabel(str(app.get("name") or "Приложение"), self)
+        self._name.setObjectName("TileName")
+        self._meta = ElidedLabel("", self)
+        self._meta.setObjectName("TileMeta")
+        text_col.addWidget(self._name)
+        text_col.addWidget(self._meta)
+        top.addLayout(text_col, 1)
+
+        self._more = IconButton("more", "muted", 28, 14, "Действия", self, "TileMore")
+        self._more.clicked.connect(self._show_menu_from_button)
+        top.addWidget(self._more, 0, Qt.AlignTop)
+        layout.addLayout(top)
+
+        layout.addStretch(1)
+
+        state_row = QHBoxLayout()
+        state_row.setSpacing(8)
+        self._pill = Pill("Выключено", "off", self)
+        self._detail = ElidedLabel("", self)
+        self._detail.setObjectName("TileMeta")
+        self._detail.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        state_row.addWidget(self._pill, 0, Qt.AlignLeft)
+        state_row.addWidget(self._detail, 1)
+        layout.addLayout(state_row)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self._power_label = QLabel("Включить", self)
+        self._power_label.setObjectName("TilePower")
+        bottom.addWidget(self._power_label)
+        bottom.addStretch(1)
+        self._switch = ToggleSwitch(self, 44, 24)
+        self._switch.setFocusPolicy(Qt.NoFocus)
+        self._switch.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        bottom.addWidget(self._switch)
+        layout.addLayout(bottom)
+
+        self._refresh_static()
+        self.update_state(app, self._info, None)
+
+    # ---------- данные ----------
+    @property
+    def app_id(self) -> str:
+        return str(self._app.get("id") or "")
+
+    @property
+    def app(self) -> dict[str, Any]:
+        return dict(self._app)
+
+    def set_app(self, app: dict[str, Any]) -> None:
+        self._app = dict(app)
+        self._refresh_static()
+        self.update_state(app, self._info, self._busy_mode, force=True)
+
+    def _refresh_static(self) -> None:
+        name = str(self._app.get("name") or "Приложение")
+        self._name.setFullText(name)
+        path = str(self._app.get("path") or "")
+        process_names = split_processes(self._app.get("process") or "")
+        if process_names:
+            process_text = process_names[0] + (f" +{len(process_names) - 1}" if len(process_names) > 1 else "")
+        elif Path(path).suffix.lower() in (".bat", ".cmd", ".ps1"):
+            process_text = "скрытый запуск"
+        else:
+            process_text = "процесс не указан"
+        category = str(self._app.get("category") or "Другое")
+        self._meta.setFullText(f"{category}  ·  {process_text}")
+        tooltip = path
+        if self._app.get("args"):
+            tooltip += f"\nАргументы: {self._app.get('args')}"
+        self.setToolTip(tooltip)
+        self._refresh_icon()
+
+    def _refresh_icon(self) -> None:
+        key = f"{self._app.get('path')}|{self._app.get('name')}|30"
+        if key == self._icon_key:
+            return
+        self._icon_key = key
+        pm = app_pixmap(str(self._app.get("path") or ""), str(self._app.get("name") or "?"), 30)
+        self._icon_label.setPixmap(pm)
+
+    def set_busy(self, mode: str | None) -> None:
+        self._busy_mode = mode
+        self.update_state(self._app, self._info, mode, force=True)
+
+    def update_state(self, app: dict[str, Any], info: dict[str, Any], busy: str | None = None, force: bool = False) -> None:
+        if app.get("id") != self._app.get("id") or app.get("name") != self._app.get("name") or app.get("path") != self._app.get("path"):
+            self._app = dict(app)
+            self._refresh_static()
+        self._info = dict(info or {"running": False})
+        self._busy_mode = busy
+        path = str(self._app.get("path") or "").strip()
+        missing = not path or not Path(path).exists()
+        running = bool(self._info.get("running"))
+        now = time.time()
+
+        if busy:
+            visual = "busy"
+            pill_text = "Запуск…" if busy == "launch" else "Выключение…"
+            pill_tone = "busy"
+            power_text = "Запускаем…" if busy == "launch" else "Выключаем…"
+            detail = ""
+            checked = running if busy == "launch" else True
+            enabled = False
+        elif missing:
+            visual = "missing"
+            pill_text = "Нет файла"
+            pill_tone = "error"
+            power_text = "Изменить путь"
+            detail = "Файл не найден"
+            checked = running
+            enabled = True
+        elif running:
+            visual = "running"
+            pill_text = "Работает"
+            pill_tone = "on"
+            power_text = "Выключить"
+            since = float(self._info.get("since") or now)
+            uptime = format_uptime(max(0.0, now - since))
+            rss = float(self._info.get("rss_mb") or 0.0)
+            detail = f"{uptime}  ·  {rss:.0f} МБ" if rss >= 1 else uptime
+            checked = True
+            enabled = True
+        else:
+            visual = "off"
+            pill_text = "Выключено"
+            pill_tone = "off"
+            power_text = "Включить"
+            detail = "Автозапуск" if self._app.get("autostart") else ""
+            checked = False
+            enabled = True
+
+        self._pill.setText(pill_text)
+        self._pill.set_tone(pill_tone)
+        self._detail.setFullText(detail)
+        self._power_label.setText(power_text)
+        self._switch.setEnabled(enabled)
+        if self._switch.isChecked() != checked:
+            self._switch.setChecked(checked)
+        elif force:
+            self._switch.set_checked_silent(checked)
+
+        if visual != self._visual_state or force:
+            self._visual_state = visual
+            self.setProperty("state", visual)
+            repolish(self)
+        self._refresh_theme_dependent()
+
+    # ---------- тема ----------
+    def apply_theme(self, theme: dict[str, Any]) -> None:
+        self._theme = theme
+        self._refresh_theme_dependent()
+        self._switch.apply_theme(theme)
+
+    def _refresh_theme_dependent(self) -> None:
+        if not self._theme:
+            return
+        c = resolve_colors(self._theme)
+        running = self._visual_state == "running"
+        missing = self._visual_state == "missing"
+        busy = self._visual_state == "busy"
+        color = c["warning"] if missing or busy else (c["accent"] if running else c["text"])
+        self._power_label.setStyleSheet(f"font-size: 13px; font-weight: 600; color: {color}; background: transparent;")
+
+    # ---------- события ----------
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.toggle_requested.emit(self.app_id)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        self._popup_menu(event.globalPos())
+
+    def _show_menu_from_button(self) -> None:
+        self._popup_menu(self._more.mapToGlobal(QPoint(0, self._more.height())))
+
+    def _popup_menu(self, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        missing = not Path(str(self._app.get("path") or "")).exists()
+        running = bool(self._info.get("running"))
+
+        toggle_action = QAction("Выключить" if running else "Включить", menu)
+        toggle_action.setEnabled(not missing and not self._busy_mode)
+        toggle_action.triggered.connect(lambda: self.toggle_requested.emit(self.app_id))
+        menu.addAction(toggle_action)
+
+        edit_action = QAction("Изменить…", menu)
+        edit_action.triggered.connect(lambda: self.edit_requested.emit(self.app_id))
+        menu.addAction(edit_action)
+
+        folder_action = QAction("Открыть папку", menu)
+        folder_action.setEnabled(not missing)
+        folder_action.triggered.connect(lambda: self.open_folder_requested.emit(self.app_id))
+        menu.addAction(folder_action)
+
+        menu.addSeparator()
+
+        auto_action = QAction("Открывать при входе в Windows", menu)
+        auto_action.setCheckable(True)
+        auto_action.setChecked(bool(self._app.get("autostart")))
+        auto_action.triggered.connect(lambda checked: self.autostart_requested.emit(self.app_id, bool(checked)))
+        menu.addAction(auto_action)
+
+        menu.addSeparator()
+        remove_action = QAction("Удалить плитку", menu)
+        remove_action.triggered.connect(lambda: self.remove_requested.emit(self.app_id))
+        menu.addAction(remove_action)
+
+        menu.exec(global_pos)
+
+    def sizeHint(self) -> QSize:
+        return QSize(300, 168)
