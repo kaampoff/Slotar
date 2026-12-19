@@ -452,9 +452,20 @@ def launch_app(app: dict[str, Any], tracker: ProcessTracker | None = None) -> di
     target, params, work_dir = _resolve_launch_target(app)
     verb = "open" if (is_admin() or no_elevate()) else "runas"
     show = 1
+    log.info(
+        "Запуск «%s»: %s %s (cwd=%s, verb=%s)",
+        app.get("name"),
+        target,
+        params or "",
+        work_dir,
+        verb,
+    )
     res = ctypes.windll.shell32.ShellExecuteW(None, verb, target, params or None, str(work_dir), show)
     if res <= 32:
-        raise RuntimeError(f"Не удалось запустить {Path(target).name}: {SE_ERRORS.get(res, f'код {res}')}")
+        message = f"Не удалось запустить {Path(target).name}: {SE_ERRORS.get(res, f'код {res}')}"
+        log.error("%s (ShellExecuteW=%s)", message, res)
+        raise RuntimeError(message)
+    log.info("ShellExecuteW принял запуск «%s» (код %s)", app.get("name"), res)
     return {"ok": True, "mode": "shell", "pid": None, "executable": target}
 
 
@@ -518,6 +529,8 @@ def close_app(
     soft: bool = True,
 ) -> dict[str, Any]:
     """Мягко закрывает окна приложения (WM_CLOSE), затем добивает оставшиеся процессы."""
+    elapsed = 0.0
+    started_close_at = time.perf_counter()
     app_id = str(app.get("id") or "")
     names = [n for n in split_processes(app.get("process") or "") if n not in _OWN_NAMES]
     roots: list[psutil.Process] = []
@@ -549,6 +562,13 @@ def close_app(
 
     suffix = Path(clean_path(app.get("path", ""))).suffix.lower()
     can_soft = soft and suffix not in (".bat", ".cmd", ".ps1")
+    log.info(
+        "Закрытие «%s»: процессов %s, мягкое=%s, таймаут %.1f с",
+        app.get("name"),
+        len(all_procs),
+        can_soft,
+        timeout,
+    )
 
     if can_soft:
         pids = [p.pid for p in all_procs]
@@ -561,9 +581,17 @@ def close_app(
                     if tracker is not None and app_id:
                         tracker.clear(app_id)
                     invalidate_snapshot()
+                    elapsed = time.perf_counter() - started_close_at
+                    log.info("«%s» закрыто мягко за %.0f мс", app.get("name"), elapsed * 1000.0)
                     return {"ok": True, "closed": len(pids)}
         # Дожидаемся: часть приложений закрывает окна чуть дольше.
         roots = _wait_dead(roots, 0.35 if signaled else 0.0)
+        log.warning(
+            "«%s» не закрылось мягко за %.1f с (окна получили WM_CLOSE: %s) — завершаем принудительно",
+            app.get("name"),
+            timeout,
+            signaled,
+        )
 
     # Жёсткая фаза: сначала дочерние, затем корневые.
     alive_now: list[psutil.Process] = []
@@ -617,7 +645,8 @@ def close_app(
 
     if tracker is not None and app_id:
         tracker.clear(app_id)
-    log.info("Закрыто приложение %s (%s процессов)", app.get("name"), len(all_procs))
+    elapsed = time.perf_counter() - started_close_at
+    log.info("Закрыто приложение «%s» (%s процессов) за %.0f мс", app.get("name"), len(all_procs), elapsed * 1000.0)
     return {"ok": True, "closed": len(all_procs)}
 
 

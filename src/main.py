@@ -149,12 +149,44 @@ def main() -> int:
         instance.notify_existing(desired_message)
         return 0
 
+    from core import logger as loglib
+
     config = ConfigStore()
+    log.info(
+        "Создание главного окна (приложений=%s, сценариев=%s, ОС=%s, Python=%s)",
+        len(config.apps()),
+        len(config.scenarios()),
+        sys.getwindowsversion().platform_version if hasattr(sys.getwindowsversion(), "platform_version") else sys.platform,
+        sys.version.split()[0],
+    )
     window = MainWindow(config, instance=instance, start_minimized=start_minimized)
     instance.message_received.connect(window.handle_instance_message)
     qt_app.aboutToQuit.connect(window._save_geometry)
+    qt_app.aboutToQuit.connect(loglib.stop_watchdog)
+    qt_app.aboutToQuit.connect(lambda: log.info("Slotar завершает работу"))
     window.begin(start_minimized=start_minimized)
-    log.info("Slotar %s запущен (admin=%s, minimized=%s)", __version__, _is_admin(), start_minimized)
+    log.info("Slotar %s запущен (PID=%s, admin=%s, minimized=%s)", __version__, os.getpid(), _is_admin(), start_minimized)
+
+    from PySide6.QtCore import QTimer as _MainTimer
+
+    _beat = {"t": time.time()}
+
+    def _heartbeat_tick() -> None:
+        now = time.time()
+        gap = now - _beat["t"]
+        _beat["t"] = now
+        if gap > 4.0:
+            log.warning("Интерфейс не отвечал %.1f с — проверьте отчёт о зависании", gap)
+            loglib.note_ui_gap(gap)
+        loglib.heartbeat("работа")
+
+    _heartbeat_timer = _MainTimer(qt_app)
+    _heartbeat_timer.setInterval(1000)
+    _heartbeat_timer.timeout.connect(_heartbeat_tick)
+    _heartbeat_timer.start()
+    loglib.enable_faulthandler(timeout=10.0)
+    loglib.heartbeat("работа")
+    loglib.start_watchdog(stall_timeout=6.0, check_every=1.0, window_title=APP_NAME)
 
     if smoke_target:
         from PySide6.QtCore import QTimer

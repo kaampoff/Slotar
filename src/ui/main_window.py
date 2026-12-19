@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import autostart as autostart_lib
+from core import logger as loglib
 from core import scenarios as scenario_core
 from core import themes as theme_lib
 from core import updater
@@ -136,6 +137,7 @@ class MainWindow(QMainWindow):
         self._tracker.prefetch_marks([str(a.get("id") or "") for a in self.config.apps()])
         self._busy: dict[str, str] = {}
         self._awaiting: dict[str, dict[str, Any]] = {}
+        self._op_started: dict[str, float] = {}
         self._states: dict[str, dict[str, Any]] = {}
         self._scenario_active: dict[str, list[str]] = {}
         self._scenario_running: set[str] = set()
@@ -216,7 +218,7 @@ class MainWindow(QMainWindow):
 
         self.home_page = HomePage(self.config, self._stack)
         self.scenarios_page = ScenariosPage(self.config, self._stack)
-        self.library_page = LibraryPage(self.config, self._stack)
+        self.library_page = LibraryPage(self.config, self._stack, autoload=False)
         self.themes_page = ThemesPage(self.theme["id"], self._stack)
         self.settings_page = SettingsPage(self.config, self._stack)
         self._pages = [self.home_page, self.scenarios_page, self.library_page, self.themes_page, self.settings_page]
@@ -296,6 +298,8 @@ class MainWindow(QMainWindow):
         self.home_page.edit_app_requested.connect(self._on_edit_app)
         self.home_page.remove_app_requested.connect(self._on_remove_app)
         self.home_page.autostart_requested.connect(self._on_autostart_requested)
+        self.home_page.pin_requested.connect(self._on_pin_requested)
+        self.home_page.reorder_requested.connect(self._on_reorder_requested)
         self.home_page.open_folder_requested.connect(self._on_open_folder)
         self.home_page.stop_all_requested.connect(self._on_stop_all)
         self.home_page.update_install_requested.connect(self._on_update_install)
@@ -315,6 +319,7 @@ class MainWindow(QMainWindow):
 
         self.settings_page.update_check_requested.connect(self._on_manual_update_check)
         self.settings_page.update_install_requested.connect(self._on_update_install)
+        self.settings_page.backup_imported.connect(self._on_backup_imported)
         self.settings_page.notify.connect(self.show_toast)
 
         self.app_op_finished.connect(self._on_app_op_finished)
@@ -346,6 +351,7 @@ class MainWindow(QMainWindow):
         elif self._pages[index] is self.themes_page:
             self.themes_page.set_active_theme(self.theme["id"])
         elif self._pages[index] is self.library_page:
+            self.library_page.ensure_loaded()
             self.library_page.on_library_changed()
 
     def _focus_home_search(self) -> None:
@@ -561,7 +567,9 @@ class MainWindow(QMainWindow):
     def _apply_theme_by_id(self, theme_id: str) -> None:
         theme = theme_lib.get_theme(theme_id)
         if theme is None:
+            log.warning("Тема не найдена: %s", theme_id)
             return
+        log.info("Применена тема: %s (%s)", theme.get("name"), theme_id)
         self._apply_theme(theme, persist=True)
 
     def _apply_theme(self, theme: dict[str, Any], persist: bool = True) -> None:
@@ -578,29 +586,56 @@ class MainWindow(QMainWindow):
         self.themes_page.set_active_theme(self.theme["id"])
         self._position_overlays()
 
+    def _on_backup_imported(self) -> None:
+        log.info("Применяем импортированные настройки и темы")
+        self._scenario_active.clear()
+        self._scenario_running.clear()
+        self._scenario_stopping.clear()
+        self._busy.clear()
+        self._awaiting.clear()
+        theme_id = str(self.config.settings().get("theme") or "slotar-neon")
+        theme = theme_lib.get_theme(theme_id)
+        if theme is None:
+            theme = dict(theme_lib.BUILTIN_THEMES[0])
+            self.config.set_setting("theme", theme["id"])
+        self.themes_page.reload(theme["id"])
+        self._apply_theme(theme, persist=False)
+        self._refresh_views()
+        self.settings_page.refresh_from_config()
+        self._tick()
+
     # ======================================================================
     # Системные метрики и фоновое обновление состояния
     # ======================================================================
     def _tick(self) -> None:
-        self._refresh_states()
-        system = get_system_stats()
-        stats = self.config.stats()
-        total = len(self.config.apps())
-        self.home_page.update_stats(
-            total,
-            int(stats.get("launches_today") or 0),
-            int(stats.get("total_launches") or 0),
-        )
-        cpu = float(system.get("cpu") or 0.0)
-        ram = float(system.get("ram_percent") or 0.0)
-        self._cpu_meter.set_value(cpu, f"{cpu:.0f}%")
-        self._ram_meter.set_value(ram, f"{ram:.0f}%")
-        self._sys_uptime_label.setText(f"ПК работает: {format_uptime(system.get('pc_uptime') or 0, compact=True)}")
+        started = time.perf_counter()
+        loglib.heartbeat("ui-выполняется")
+        try:
+            self._refresh_states()
+            system = get_system_stats()
+            stats = self.config.stats()
+            total = len(self.config.apps())
+            self.home_page.update_stats(
+                total,
+                int(stats.get("launches_today") or 0),
+                int(stats.get("total_launches") or 0),
+            )
+            cpu = float(system.get("cpu") or 0.0)
+            ram = float(system.get("ram_percent") or 0.0)
+            self._cpu_meter.set_value(cpu, f"{cpu:.0f}%")
+            self._ram_meter.set_value(ram, f"{ram:.0f}%")
+            self._sys_uptime_label.setText(f"ПК работает: {format_uptime(system.get('pc_uptime') or 0, compact=True)}")
 
-        self._nav_buttons[0].set_badge(str(self._running_count) if self._running_count else "")
-        scenario_badge = len(self._scenario_active) + len(self._scenario_running)
-        self._nav_buttons[1].set_badge(str(scenario_badge) if scenario_badge else "")
-        self._update_tray()
+            self._nav_buttons[0].set_badge(str(self._running_count) if self._running_count else "")
+            scenario_badge = len(self._scenario_active) + len(self._scenario_running)
+            self._nav_buttons[1].set_badge(str(scenario_badge) if scenario_badge else "")
+            self._update_tray()
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            if elapsed_ms > 800.0:
+                log.warning("Медленное обновление интерфейса: %.0f мс", elapsed_ms)
+                loglib.note_ui_gap(elapsed_ms / 1000.0)
+            loglib.heartbeat("работа")
 
     def _refresh_states(self) -> None:
         apps = self.config.apps()
@@ -626,6 +661,11 @@ class MainWindow(QMainWindow):
                 self.home_page.set_tile_busy(app_id, None)
                 app = self.config.get_app(app_id)
                 if meta.get("mode") == "launch" and app is not None:
+                    log.warning(
+                        "Приложение «%s» запущено, но процесс «%s» не найден за 7 с",
+                        app.get("name"),
+                        app.get("process") or "-",
+                    )
                     self.show_toast(
                         f"«{app.get('name')}» запущен, но процесс не найден. Проверьте имя процесса в настройках плитки.",
                         "warning",
@@ -769,6 +809,22 @@ class MainWindow(QMainWindow):
             else:
                 self.show_toast(f"«{updated['name']}» больше не открывается при входе в Windows", "info")
 
+    def _on_pin_requested(self, app_id: str, pinned: bool) -> None:
+        updated = self.config.set_pinned(app_id, bool(pinned))
+        if updated is None:
+            return
+        self.home_page.refresh_apps()
+        log.info("Плитка «%s»: закреплена=%s", updated.get("name"), bool(pinned))
+        self.show_toast(
+            f"«{updated['name']}» закреплена в начале списка" if pinned else f"«{updated['name']}» откреплена",
+            "info",
+        )
+
+    def _on_reorder_requested(self, ordered_ids: Any) -> None:
+        if self.config.reorder_apps([str(x) for x in ordered_ids or []]):
+            self.home_page.refresh_apps()
+            log.info("Порядок плиток изменён")
+
     def _on_toggle_app(self, app_id: str) -> None:
         if app_id in self._busy or app_id in self._awaiting:
             return
@@ -783,17 +839,40 @@ class MainWindow(QMainWindow):
         state = self._states.get(app_id) or app_state(app, self._tracker, use_marker=False)
         action = "close" if state.get("running") else "launch"
         self._busy[app_id] = action
+        self._op_started[app_id] = time.perf_counter()
         self.home_page.set_tile_busy(app_id, action)
         soft = bool(self.config.settings().get("soft_close", True))
+        name = str(app.get("name") or "Приложение")
+        log.info(
+            "Действие с приложением: %s «%s» (process=%s, soft=%s)",
+            "закрытие" if action == "close" else "запуск",
+            name,
+            app.get("process") or "-",
+            soft,
+        )
+        loglib.set_activity(
+            operation="закрытие приложения" if action == "close" else "запуск приложения",
+            app=name,
+            action=action,
+            detail=str(app.get("path") or ""),
+        )
 
         def worker() -> None:
+            started = time.perf_counter()
             try:
                 if action == "close":
                     close_app(app, self._tracker, soft=soft)
                 else:
                     launch_app(app, self._tracker)
+                log.info(
+                    "Фоновая операция завершена: %s «%s» за %.0f мс",
+                    action,
+                    name,
+                    (time.perf_counter() - started) * 1000.0,
+                )
                 self.app_op_finished.emit(app_id, action, True, "")
             except Exception as exc:
+                log.exception("Фоновая операция не удалась: %s «%s» за %.0f мс", action, name, (time.perf_counter() - started) * 1000.0)
                 self.app_op_finished.emit(app_id, action, False, str(exc))
 
         threading.Thread(target=worker, name=f"slotar-app-{app_id}", daemon=True).start()
@@ -801,6 +880,13 @@ class MainWindow(QMainWindow):
     def _on_app_op_finished(self, app_id: str, action: str, ok: bool, message: str) -> None:
         app = self.config.get_app(app_id)
         name = str(app.get("name") if app else "Приложение")
+        started = self._op_started.pop(app_id, None)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0 if started is not None else 0.0
+        loglib.clear_activity()
+        if ok:
+            log.info("%s «%s»: готово (%.0f мс)", "Закрытие" if action == "close" else "Запуск", name, elapsed_ms)
+        else:
+            log.error("%s «%s»: ошибка (%.0f мс): %s", "Закрытие" if action == "close" else "Запуск", name, elapsed_ms, message)
         if action == "launch":
             if ok:
                 self.config.register_launches(1)
@@ -847,6 +933,8 @@ class MainWindow(QMainWindow):
                 self._busy[app_id] = "close"
                 self.home_page.set_tile_busy(app_id, "close")
         soft = bool(self.config.settings().get("soft_close", True))
+        log.info("Выключить всё: приложений %s, мягкое=%s", total, soft)
+        loglib.set_activity(operation="выключение всех приложений", detail=f"{total} приложений")
 
         def worker() -> None:
             errors: list[str] = []
@@ -856,13 +944,16 @@ class MainWindow(QMainWindow):
                     close_app(app, self._tracker, soft=soft)
                     closed += 1
                 except Exception as exc:
+                    log.exception("Выключить всё: ошибка для «%s»", app.get("name"))
                     errors.append(f"{app.get('name')}: {exc}")
+            log.info("Выключить всё: закрыто %s из %s", closed, total)
             self.stop_all_finished.emit({"total": total, "closed": closed, "errors": errors})
 
         threading.Thread(target=worker, name="slotar-stop-all", daemon=True).start()
 
     def _on_stop_all_finished(self, payload: Any) -> None:
         self._stop_all_running = False
+        loglib.clear_activity()
         data = dict(payload or {})
         for app in self.config.apps():
             app_id = str(app["id"])
@@ -952,20 +1043,32 @@ class MainWindow(QMainWindow):
             return
         apps_by_id = {str(a["id"]): dict(a) for a in self.config.apps()}
         self._scenario_running.add(scenario_id)
+        scenario_name = str(scenario.get("name") or "Сценарий")
+        log.info("Сценарий «%s»: запуск (%s действий)", scenario_name, len(scenario.get("actions") or []))
+        loglib.set_activity(operation="выполнение сценария", app=scenario_name, detail=f"{len(scenario.get('actions') or [])} действий")
         self.scenarios_page.set_scenario_state(scenario_id, "running", "Выполняем действия…")
 
         def worker() -> None:
-            result = scenario_core.execute_scenario_actions(scenario, apps_by_id, self._tracker)
+            started = time.perf_counter()
+            try:
+                result = scenario_core.execute_scenario_actions(scenario, apps_by_id, self._tracker)
+                log.info("Сценарий «%s»: выполнен за %.0f мс", scenario_name, (time.perf_counter() - started) * 1000.0)
+            except Exception:
+                log.exception("Сценарий «%s»: исключение", scenario_name)
+                result = {"launched": [], "errors": ["Внутренняя ошибка сценария"], "executed": 0}
             self.scenario_run_finished.emit(scenario_id, result)
 
         threading.Thread(target=worker, name=f"slotar-scenario-{scenario_id}", daemon=True).start()
 
     def _on_scenario_run_finished(self, scenario_id: str, result: Any) -> None:
         self._scenario_running.discard(scenario_id)
+        loglib.clear_activity()
         data = dict(result or {})
         scenario = self.config.get_scenario(scenario_id)
         launched = [str(x) for x in (data.get("launched") or [])]
         errors = list(data.get("errors") or [])
+        if errors:
+            log.warning("Сценарий «%s»: замечания: %s", (scenario or {}).get("name") or scenario_id, errors)
         if launched:
             self.config.register_launches(len(launched))
         if scenario is None:
@@ -1008,6 +1111,9 @@ class MainWindow(QMainWindow):
         self.scenarios_page.set_scenario_state(scenario_id, "running", "Останавливаем запущенные приложения…")
         apps_by_id = {str(a["id"]): dict(a) for a in self.config.apps()}
         soft = bool(self.config.settings().get("soft_close", True))
+        scenario_name = str(scenario.get("name") or "Сценарий")
+        log.info("Сценарий «%s»: остановка (%s приложений)", scenario_name, len(launched_ids))
+        loglib.set_activity(operation="остановка сценария", app=scenario_name, detail=f"{len(launched_ids)} приложений")
 
         def worker() -> None:
             errors: list[str] = []
@@ -1020,13 +1126,16 @@ class MainWindow(QMainWindow):
                     close_app(app, self._tracker, soft=soft)
                     closed += 1
                 except Exception as exc:
+                    log.exception("Сценарий «%s»: не удалось закрыть «%s»", scenario_name, app.get("name"))
                     errors.append(f"{app.get('name')}: {exc}")
+            log.info("Сценарий «%s»: остановлен, закрыто %s", scenario_name, closed)
             self.scenario_stop_finished.emit(scenario_id, {"errors": errors, "closed": closed})
 
         threading.Thread(target=worker, name=f"slotar-scenario-stop-{scenario_id}", daemon=True).start()
 
     def _on_scenario_stop_finished(self, scenario_id: str, result: Any) -> None:
         self._scenario_stopping.discard(scenario_id)
+        loglib.clear_activity()
         self._scenario_active.pop(scenario_id, None)
         self.scenarios_page.set_scenario_state(scenario_id, "idle")
         scenario = self.config.get_scenario(scenario_id)

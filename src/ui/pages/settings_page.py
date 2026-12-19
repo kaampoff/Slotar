@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -22,11 +24,13 @@ from PySide6.QtWidgets import (
 )
 
 from core import autostart as autostart_lib
-from core.paths import data_dir, resource
+from core import backup as backup_lib
+from core import diagnostics as diagnostics_lib
+from core.paths import data_dir, logs_dir, resource
 from core.themes import resolve_colors
 from core.updater import releases_page_url
 from core.version import APP_NAME, APP_TAGLINE, AUTHOR, DISCORD_URL, GITHUB_REPO, __version__
-from ui.widgets import ToggleSwitch, hline
+from ui.widgets import ToggleSwitch, confirm, hline
 
 
 def _plain_notes(notes: str, limit: int = 500) -> str:
@@ -40,6 +44,7 @@ def _plain_notes(notes: str, limit: int = 500) -> str:
 class SettingsPage(QWidget):
     update_check_requested = Signal()
     update_install_requested = Signal()
+    backup_imported = Signal()
     notify = Signal(str, str)
 
     def __init__(self, config: Any, parent: QWidget | None = None) -> None:
@@ -87,6 +92,8 @@ class SettingsPage(QWidget):
         self._build_updates_card(content)
         self._build_behavior_card(content)
         self._build_data_card(content)
+        self._build_backup_card(content)
+        self._build_diagnostics_card(content)
         self._build_about_card(content)
         self._content_layout.addStretch(1)
 
@@ -422,6 +429,146 @@ class SettingsPage(QWidget):
                 self.notify.emit(f"Папка ещё не создана: {target}", "info")
         except Exception as exc:
             self.notify.emit(f"Не удалось открыть папку: {exc}", "error")
+
+    # ---------- резервная копия ----------
+    def _build_backup_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Резервная копия")
+        desc = QLabel(
+            "Приложения, сценарии, настройки и ваши темы в одном файле. "
+            "Перед импортом Slotar автоматически сохраняет копию текущей конфигурации.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        export_btn = QPushButton("Экспортировать настройки", card)
+        export_btn.setObjectName("Secondary")
+        export_btn.setCursor(Qt.PointingHandCursor)
+        export_btn.clicked.connect(self._export_backup)
+        import_btn = QPushButton("Импортировать настройки", card)
+        import_btn.setObjectName("Secondary")
+        import_btn.setCursor(Qt.PointingHandCursor)
+        import_btn.clicked.connect(self._import_backup)
+        row.addWidget(export_btn)
+        row.addWidget(import_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self._backup_status = QLabel("", card)
+        self._backup_status.setObjectName("Small")
+        self._backup_status.setWordWrap(True)
+        self._backup_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._backup_status.setVisible(False)
+        layout.addWidget(self._backup_status)
+        self._content_layout.addWidget(card)
+
+    def _set_backup_status(self, text: str, error: bool = False) -> None:
+        c = resolve_colors(self._theme or {})
+        color = c.get("danger", "#ff5c7a") if error else c.get("success", "#2ee6a6")
+        self._backup_status.setText(text)
+        self._backup_status.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self._backup_status.setVisible(True)
+
+    def _documents_dir(self) -> Path:
+        raw = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        path = Path(raw) if raw else Path.home()
+        return path if path.exists() else Path.home()
+
+    def _export_backup(self) -> None:
+        default = self._documents_dir() / f"Slotar-backup-{datetime.now().strftime('%Y-%m-%d')}.json"
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить резервную копию",
+            str(default),
+            "Резервная копия Slotar (*.json);;Все файлы (*.*)",
+        )
+        if not filename:
+            return
+        try:
+            path = backup_lib.export_backup(filename, self.config)
+        except Exception as exc:
+            self._set_backup_status(f"Не удалось сохранить копию: {exc}", error=True)
+            self.notify.emit(f"Не удалось сохранить копию: {exc}", "error")
+            return
+        self._set_backup_status(f"Копия сохранена: {path}")
+        self.notify.emit(f"Резервная копия сохранена: {path.name}", "success")
+
+    def _import_backup(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "Импортировать резервную копию",
+            str(self._documents_dir()),
+            "Резервная копия Slotar (*.json);;Все файлы (*.*)",
+        )
+        if not filename:
+            return
+        if not confirm(
+            self,
+            "Импортировать настройки?",
+            "Текущие приложения, сценарии, настройки и пользовательские темы будут заменены данными из файла. "
+            "Перед заменой Slotar сохранит резервную копию текущей конфигурации.",
+            confirm_text="Импортировать",
+        ):
+            return
+        try:
+            result = backup_lib.import_backup(filename, self.config)
+        except Exception as exc:
+            self._set_backup_status(f"Не удалось импортировать копию: {exc}", error=True)
+            self.notify.emit(f"Не удалось импортировать копию: {exc}", "error")
+            return
+        self._set_backup_status(
+            f"Импортировано: приложений {result['apps']}, сценариев {result['scenarios']}, тем {result['themes']}."
+        )
+        self.notify.emit("Настройки и темы импортированы", "success")
+        self.backup_imported.emit()
+
+    # ---------- диагностика ----------
+    def _build_diagnostics_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Диагностика")
+        desc = QLabel(
+            "Если Slotar завис или работает неправильно, соберите лог: сведения о системе, "
+            "текущие операции, журналы и отчёты о зависаниях попадут в один архив.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        collect_btn = QPushButton("Собрать лог", card)
+        collect_btn.setObjectName("Primary")
+        collect_btn.setCursor(Qt.PointingHandCursor)
+        collect_btn.clicked.connect(self._collect_log)
+        open_logs_btn = QPushButton("Открыть папку логов", card)
+        open_logs_btn.setObjectName("Secondary")
+        open_logs_btn.setCursor(Qt.PointingHandCursor)
+        open_logs_btn.clicked.connect(lambda: self._open_path(logs_dir()))
+        row.addWidget(collect_btn)
+        row.addWidget(open_logs_btn)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self._diag_status = QLabel("", card)
+        self._diag_status.setObjectName("Small")
+        self._diag_status.setWordWrap(True)
+        self._diag_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._diag_status.setVisible(False)
+        layout.addWidget(self._diag_status)
+        self._content_layout.addWidget(card)
+
+    def _collect_log(self) -> None:
+        try:
+            path = diagnostics_lib.collect_report(self.config)
+        except Exception as exc:
+            self._diag_status.setText(f"Не удалось собрать лог: {exc}")
+            self._diag_status.setStyleSheet(f"color: {resolve_colors(self._theme or {}).get('danger', '#ff5c7a')}; font-size: 12px;")
+            self._diag_status.setVisible(True)
+            self.notify.emit(f"Не удалось собрать лог: {exc}", "error")
+            return
+        self._diag_status.setText(f"Лог собран: {path}")
+        self._diag_status.setStyleSheet(f"color: {resolve_colors(self._theme or {}).get('success', '#2ee6a6')}; font-size: 12px;")
+        self._diag_status.setVisible(True)
+        self.notify.emit(f"Лог собран: {path.name}", "success")
 
     # ---------- о программе ----------
     def _build_about_card(self, parent: QWidget) -> None:

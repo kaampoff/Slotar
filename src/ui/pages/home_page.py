@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -38,6 +38,8 @@ class HomePage(QWidget):
     edit_app_requested = Signal(str)
     remove_app_requested = Signal(str)
     autostart_requested = Signal(str, bool)
+    pin_requested = Signal(str, bool)
+    reorder_requested = Signal(list)
     open_folder_requested = Signal(str)
     stop_all_requested = Signal()
     update_install_requested = Signal()
@@ -52,6 +54,7 @@ class HomePage(QWidget):
         self._busy: dict[str, str] = {}
         self._states: dict[str, dict[str, Any]] = {}
         self._apps: list[dict[str, Any]] = []
+        self._haystacks: dict[str, str] = {}
         self._category = "Все"
         self._search = ""
         self._update_info: dict[str, Any] | None = None
@@ -173,6 +176,8 @@ class HomePage(QWidget):
         # Сетка плиток.
         self._tiles_host = QWidget(self._body)
         self._tiles_host.setObjectName("Transparent")
+        self._tiles_host.setAcceptDrops(True)
+        self._tiles_host.installEventFilter(self)
         self._grid = QGridLayout(self._tiles_host)
         self._grid.setContentsMargins(0, 0, 0, 0)
         self._grid.setHorizontalSpacing(14)
@@ -219,8 +224,12 @@ class HomePage(QWidget):
     # ---------- построение ----------
     def refresh_apps(self) -> None:
         self._apps = [dict(a) for a in self.config.apps()]
+        self._haystacks = {}
         for app in self._apps:
             app_id = str(app.get("id") or "")
+            self._haystacks[app_id] = " ".join(
+                str(app.get(k) or "") for k in ("name", "category", "process", "path", "args")
+            ).lower()
             if app_id in self._tiles:
                 self._tiles[app_id].set_app(app)
         categories = {"Все"}
@@ -233,6 +242,12 @@ class HomePage(QWidget):
         self._apply_filter()
 
     def _rebuild_chips(self, categories: set[str]) -> None:
+        ordered = ["Все"] + [c for c in APP_CATEGORIES if c in categories and c != "Все"]
+        ordered += sorted(c for c in categories if c not in ordered)
+        if list(self._chips.keys()) == ordered:
+            for name, btn in self._chips.items():
+                btn.setChecked(name == self._category)
+            return
         while self._chips_layout.count():
             item = self._chips_layout.takeAt(0)
             widget = item.widget()
@@ -242,8 +257,6 @@ class HomePage(QWidget):
         self._chips.clear()
         for btn in list(self._chip_group.buttons()):
             self._chip_group.removeButton(btn)
-        ordered = ["Все"] + [c for c in APP_CATEGORIES if c in categories and c != "Все"]
-        ordered += sorted(c for c in categories if c not in ordered)
         for name in ordered:
             btn = QPushButton(name, self._chips_host)
             btn.setObjectName("Chip")
@@ -292,9 +305,13 @@ class HomePage(QWidget):
             if self._category != "Все" and str(app.get("category") or "Другое") != self._category:
                 continue
             if self._search:
-                haystack = " ".join(
-                    str(app.get(k) or "") for k in ("name", "category", "process", "path", "args")
-                ).lower()
+                app_id = str(app.get("id") or "")
+                haystack = self._haystacks.get(app_id)
+                if haystack is None:
+                    haystack = " ".join(
+                        str(app.get(k) or "") for k in ("name", "category", "process", "path", "args")
+                    ).lower()
+                    self._haystacks[app_id] = haystack
                 if self._search not in haystack:
                     continue
             result.append(app)
@@ -312,7 +329,9 @@ class HomePage(QWidget):
                     tile.edit_requested.disconnect()
                     tile.remove_requested.disconnect()
                     tile.autostart_requested.disconnect()
+                    tile.pin_requested.disconnect()
                     tile.open_folder_requested.disconnect()
+                    tile.drop_requested.disconnect()
                 except (RuntimeError, TypeError):
                     pass
                 tile.setParent(None)
@@ -328,7 +347,9 @@ class HomePage(QWidget):
             tile.edit_requested.connect(self.edit_app_requested.emit)
             tile.remove_requested.connect(self.remove_app_requested.emit)
             tile.autostart_requested.connect(self.autostart_requested.emit)
+            tile.pin_requested.connect(self.pin_requested.emit)
             tile.open_folder_requested.connect(self.open_folder_requested.emit)
+            tile.drop_requested.connect(self._perform_drop)
             if self._theme:
                 tile.apply_theme(self._theme)
             tile.hide()
@@ -465,5 +486,63 @@ class HomePage(QWidget):
         for tile in self._tiles.values():
             tile.apply_theme(theme)
 
+    def _can_reorder(self) -> bool:
+        return not self._search and self._category == "Все"
+
+    def _tile_order(self) -> list[AppTile]:
+        return [self._tiles[str(app.get("id") or "")] for app in self._apps if str(app.get("id") or "") in self._tiles]
+
+    def _drop_index(self, pos: QPoint, tiles: list[AppTile]) -> int:
+        for index, tile in enumerate(tiles):
+            rect = QRect(tile.pos(), tile.size())
+            if pos.y() < rect.top():
+                return index
+            if pos.y() <= rect.bottom() and pos.x() < rect.center().x():
+                return index
+        return len(tiles)
+
+    def _mime_app_id(self, mime: Any) -> str:
+        if mime is None or not mime.hasFormat(AppTile.MIME_TYPE):
+            return ""
+        try:
+            return bytes(mime.data(AppTile.MIME_TYPE)).decode("utf-8").strip()
+        except Exception:
+            return ""
+
+    def _perform_drop(self, app_id: str, pos: QPoint) -> bool:
+        if not self._can_reorder() or app_id not in self._tiles:
+            return False
+        tiles = self._tile_order()
+        ids = [tile.app_id for tile in tiles]
+        if app_id not in ids:
+            return False
+        source = ids.index(app_id)
+        insertion = self._drop_index(pos, tiles)
+        new_ids = list(ids)
+        new_ids.pop(source)
+        if insertion > source:
+            insertion -= 1
+        insertion = max(0, min(len(new_ids), insertion))
+        if insertion != source:
+            new_ids.insert(insertion, app_id)
+            self.reorder_requested.emit(new_ids)
+        return True
+
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self._tiles_host:
+            etype = event.type()
+            if etype in (QEvent.DragEnter, QEvent.DragMove):
+                app_id = self._mime_app_id(event.mimeData())
+                if app_id and self._can_reorder() and app_id in self._tiles:
+                    event.acceptProposedAction()
+                else:
+                    event.ignore()
+                return True
+            if etype == QEvent.Drop:
+                app_id = self._mime_app_id(event.mimeData())
+                if app_id and self._perform_drop(app_id, event.position().toPoint()):
+                    event.acceptProposedAction()
+                else:
+                    event.ignore()
+                return True
         return super().eventFilter(watched, event)

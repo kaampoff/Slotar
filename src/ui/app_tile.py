@@ -5,9 +5,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QDrag, QIcon
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -56,7 +57,10 @@ class AppTile(QFrame):
     edit_requested = Signal(str)
     remove_requested = Signal(str)
     autostart_requested = Signal(str, bool)
+    pin_requested = Signal(str, bool)
     open_folder_requested = Signal(str)
+    drop_requested = Signal(str, QPoint)
+    MIME_TYPE = "application/x-slotar-app"
 
     def __init__(self, app: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -68,6 +72,7 @@ class AppTile(QFrame):
         self.setMaximumHeight(168)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setContextMenuPolicy(Qt.DefaultContextMenu)
+        self.setAcceptDrops(True)
 
         self._app: dict[str, Any] = dict(app)
         self._theme: dict[str, Any] = {}
@@ -76,6 +81,8 @@ class AppTile(QFrame):
         self._info: dict[str, Any] = {"running": False}
         self._icon_key = ""
         self._state_signature: tuple[Any, ...] | None = None
+        self._press_pos: QPoint | None = None
+        self._dragging = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 13)
@@ -105,6 +112,10 @@ class AppTile(QFrame):
         text_col.addWidget(self._meta)
         top.addLayout(text_col, 1)
 
+        self._pin_mark = QLabel("Закреплено", self)
+        self._pin_mark.setObjectName("FieldHint")
+        self._pin_mark.setVisible(False)
+        top.addWidget(self._pin_mark, 0, Qt.AlignTop)
         self._more = IconButton("more", "muted", 28, 14, "Действия", self, "TileMore")
         self._more.clicked.connect(self._show_menu_from_button)
         top.addWidget(self._more, 0, Qt.AlignTop)
@@ -164,9 +175,11 @@ class AppTile(QFrame):
             process_text = "процесс не указан"
         category = str(self._app.get("category") or "Другое")
         self._meta.setFullText(f"{category}  ·  {process_text}")
+        self._pin_mark.setVisible(bool(self._app.get("pinned")))
         tooltip = path
         if self._app.get("args"):
             tooltip += f"\nАргументы: {self._app.get('args')}"
+        tooltip += "\nПеретащите плитку, чтобы изменить порядок."
         self.setToolTip(tooltip)
         self._refresh_icon()
 
@@ -191,6 +204,7 @@ class AppTile(QFrame):
             or app.get("category") != self._app.get("category")
             or app.get("args") != self._app.get("args")
             or app.get("autostart") != self._app.get("autostart")
+            or app.get("pinned") != self._app.get("pinned")
         )
         if app_changed:
             self._app = dict(app)
@@ -288,12 +302,74 @@ class AppTile(QFrame):
             self._power_label.setStyleSheet(style)
 
     # ---------- события ----------
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.toggle_requested.emit(self.app_id)
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.position().toPoint()
+            self._dragging = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if (
+            self._press_pos is not None
+            and event.buttons() & Qt.LeftButton
+            and not self._dragging
+            and (event.position().toPoint() - self._press_pos).manhattanLength() >= QApplication.startDragDistance()
+        ):
+            self._dragging = True
+            self._start_drag()
             event.accept()
             return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if (
+            event.button() == Qt.LeftButton
+            and not self._dragging
+            and self.rect().contains(event.position().toPoint())
+        ):
+            self.toggle_requested.emit(self.app_id)
+            event.accept()
+            self._press_pos = None
+            return
+        self._press_pos = None
         super().mouseReleaseEvent(event)
+
+    def _start_drag(self) -> None:
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(self.MIME_TYPE, self.app_id.encode("utf-8"))
+        drag.setMimeData(mime)
+        pixmap = self.grab().scaledToWidth(150, Qt.SmoothTransformation)
+        drag.setPixmap(pixmap)
+        drag.setHotSpot(QPoint(pixmap.width() // 2, pixmap.height() // 2))
+        drag.exec(Qt.MoveAction)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData() is not None and event.mimeData().hasFormat(self.MIME_TYPE):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData() is not None and event.mimeData().hasFormat(self.MIME_TYPE):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        mime = event.mimeData()
+        if mime is None or not mime.hasFormat(self.MIME_TYPE):
+            event.ignore()
+            return
+        try:
+            app_id = bytes(mime.data(self.MIME_TYPE)).decode("utf-8").strip()
+        except Exception:
+            event.ignore()
+            return
+        parent = self.parentWidget()
+        pos = self.mapTo(parent, event.position().toPoint()) if parent is not None else event.position().toPoint()
+        self.drop_requested.emit(app_id, pos)
+        event.acceptProposedAction()
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         self._popup_menu(event.globalPos())
@@ -327,6 +403,11 @@ class AppTile(QFrame):
         auto_action.setChecked(bool(self._app.get("autostart")))
         auto_action.triggered.connect(lambda checked: self.autostart_requested.emit(self.app_id, bool(checked)))
         menu.addAction(auto_action)
+
+        pinned = bool(self._app.get("pinned"))
+        pin_action = QAction("Открепить плитку" if pinned else "Закрепить плитку", menu)
+        pin_action.triggered.connect(lambda: self.pin_requested.emit(self.app_id, not pinned))
+        menu.addAction(pin_action)
 
         menu.addSeparator()
         remove_action = QAction("Удалить плитку", menu)

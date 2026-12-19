@@ -51,10 +51,11 @@ class LibraryPage(QWidget):
     add_requested = Signal(dict)
     manual_add_requested = Signal()
 
-    def __init__(self, config: Any, parent: QWidget | None = None) -> None:
+    def __init__(self, config: Any, parent: QWidget | None = None, autoload: bool = True) -> None:
         super().__init__(parent)
         self.setObjectName("Page")
         self.config = config
+        self._loaded = False
         self._theme: dict[str, Any] = {}
         self._all: list[dict[str, Any]] = []
         self._rows: list[dict[str, Any]] = []
@@ -139,6 +140,13 @@ class LibraryPage(QWidget):
         self._ph_action: Any = None
         self._ph_action_connected = False
 
+        if autoload:
+            self.ensure_loaded()
+
+    def ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
         cached = load_library_cache()
         if cached:
             self._all = cached

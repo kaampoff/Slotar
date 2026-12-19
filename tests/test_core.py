@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -21,7 +22,7 @@ if str(SRC) not in sys.path:
 _TMP = tempfile.mkdtemp(prefix="slotar-tests-")
 os.environ.setdefault("SLOTAR_DATA_DIR", _TMP)
 
-from core import autostart, config as config_mod, processes, scenarios, themes, updater  # noqa: E402
+from core import autostart, backup, config as config_mod, diagnostics, logger as loglib, processes, scenarios, themes, updater  # noqa: E402
 from core.config import ConfigStore, normalize_app, normalize_scenario, split_processes  # noqa: E402
 
 
@@ -174,8 +175,96 @@ class ConfigTests(unittest.TestCase):
     def test_batch_process_auto_empty(self):
         app = normalize_app({"name": "Скрипт", "path": r"C:\temp\run.bat"})
         self.assertEqual(app["process"], "")
+        self.assertFalse(normalize_app({"name": "Без флага", "path": r"C:\x.exe"})["pinned"])
         self.assertFalse(normalize_scenario({"actions": [{"app_id": "x", "action": "invalid", "delay": -3}]})["actions"][0]["action"] == "invalid")
         self.assertEqual(normalize_scenario({"actions": [{"app_id": "x", "action": "launch", "delay": 500}]})["actions"][0]["delay"], 60.0)
+
+    def test_pin_and_reorder_apps(self):
+        a = self.store.add_app({"name": "A", "path": r"C:\a.exe", "process": "a.exe"})
+        b = self.store.add_app({"name": "B", "path": r"C:\b.exe", "process": "b.exe"})
+        c = self.store.add_app({"name": "C", "path": r"C:\c.exe", "process": "c.exe"})
+        pinned = self.store.set_pinned(c["id"], True)
+        self.assertTrue(pinned["pinned"])
+        self.assertEqual([x["name"] for x in self.store.apps()], ["C", "A", "B"])
+        self.assertTrue(self.store.reorder_apps([b["id"], c["id"], a["id"]]))
+        self.assertEqual([x["name"] for x in self.store.apps()], ["C", "B", "A"])
+        self.assertFalse(self.store.reorder_apps([a["id"], b["id"]]))
+        self.assertEqual([x["name"] for x in self.store.apps()], ["C", "B", "A"])
+        self.store.set_pinned(c["id"], False)
+        self.assertEqual([x["name"] for x in self.store.apps()], ["C", "B", "A"])
+        self.assertFalse(self.store.get_app(c["id"])["pinned"])
+        reloaded = ConfigStore(Path(self.tmp.name) / "config.json")
+        self.assertEqual([x["name"] for x in reloaded.apps()], ["C", "B", "A"])
+
+
+class BackupAndDiagnosticsTests(unittest.TestCase):
+    def test_backup_export_import_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            with mock.patch.object(backup, "data_dir", return_value=data), \
+                    mock.patch.object(themes, "themes_dir", return_value=data / "themes"):
+                source = ConfigStore(root / "source.json")
+                app = source.add_app({"name": "OBS Studio", "path": r"C:\obs\obs64.exe", "process": "obs64.exe", "pinned": True})
+                source.add_scenario({"name": "Стрим", "actions": [{"app_id": app["id"], "action": "launch", "delay": 0}]})
+                source.update_settings(theme="aurora")
+                theme = themes.make_custom_copy(themes.BUILTIN_THEMES[0], "Моя тема")
+                themes.save_custom_theme(theme)
+                archive = backup.export_backup(root / "backup.json", source)
+                payload = json.loads(archive.read_text(encoding="utf-8"))
+                self.assertEqual(payload["format"], backup.BACKUP_FORMAT)
+                self.assertEqual(len(payload["themes"]), 1)
+
+                target = ConfigStore(root / "target.json")
+                target.add_app({"name": "Старое", "path": r"C:\old.exe", "process": "old.exe"})
+                target.update_settings(theme="slotar-neon", window={"x": 11, "y": 22, "w": 1000, "h": 700, "maximized": False})
+                result = backup.import_backup(archive, target)
+                self.assertEqual(result["apps"], 1)
+                self.assertEqual(result["scenarios"], 1)
+                self.assertEqual(result["themes"], 1)
+                self.assertEqual(target.apps()[0]["name"], "OBS Studio")
+                self.assertTrue(target.apps()[0]["pinned"])
+                self.assertEqual(target.settings()["theme"], "aurora")
+                self.assertEqual(target.settings()["window"]["x"], 11)
+                self.assertTrue(Path(result["auto_backup"]).exists())
+                self.assertTrue(any(Path(result["auto_backup"]).parent.glob("config-before-import-*.json")))
+                reloaded = ConfigStore(root / "target.json")
+                self.assertEqual(reloaded.apps()[0]["name"], "OBS Studio")
+
+                broken = root / "broken.json"
+                broken.write_text('{"format": "other"}', encoding="utf-8")
+                with self.assertRaises(backup.BackupError):
+                    backup.import_backup(broken, target)
+
+    def test_diagnostics_report_and_hang_dump(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "logs"
+            logs.mkdir(parents=True)
+            (logs / "slotar.log").write_text("2026-12-19 [INFO] тестовая запись\n", encoding="utf-8")
+            store = ConfigStore(Path(tmp) / "config.json")
+            store.add_app({"name": "Тест", "path": r"C:\test.exe", "process": "test.exe"})
+            with mock.patch.object(diagnostics, "logs_dir", return_value=logs), \
+                    mock.patch.object(diagnostics, "data_dir", return_value=Path(tmp)), \
+                    mock.patch.object(loglib, "logs_dir", return_value=logs):
+                loglib.set_activity(operation="запуск приложения", app="Тест", detail="test.exe")
+                loglib.note_ui_gap(3.5)
+                hang = loglib.write_hang_report("Проверка зависания", window_title="Slotar")
+                self.assertIsNotNone(hang)
+                self.assertTrue(hang.exists())
+                dump = json.loads(hang.read_text(encoding="utf-8"))
+                self.assertEqual(dump["activity"]["operation"], "запуск приложения")
+                loglib.clear_activity()
+                report = diagnostics.collect_report(store)
+                self.assertTrue(report.exists())
+                with zipfile.ZipFile(report) as archive:
+                    names = set(archive.namelist())
+                    self.assertIn("report.txt", names)
+                    self.assertIn("slotar.log", names)
+                    self.assertTrue(any(name.startswith("hang-") for name in names))
+                    text = archive.read("report.txt").decode("utf-8")
+                    self.assertIn("Тест", text)
+                    self.assertIn("Проверка зависания", text)
+                    self.assertIn("Стеки потоков", text)
 
 
 class ProcessMonitoringTests(unittest.TestCase):

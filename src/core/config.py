@@ -104,6 +104,7 @@ def normalize_app(data: dict[str, Any]) -> dict[str, Any]:
         "working_dir": str(data.get("working_dir") or "").strip().strip('"')[:400],
         "close_mode": close_mode,
         "autostart": bool(data.get("autostart", False)),
+        "pinned": bool(data.get("pinned", False)),
         "source": str(data.get("source") or "manual"),
         "added_at": float(data.get("added_at") or time.time()),
     }
@@ -157,7 +158,10 @@ class ConfigStore:
                 except OSError:
                     pass
                 raw = None
-        merged = _deep_merge(DEFAULT_CONFIG, raw or {})
+        return self._normalize(raw or {})
+
+    def _normalize(self, raw: Any) -> dict[str, Any]:
+        merged = _deep_merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
         merged["schema"] = 1
         apps: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
@@ -226,6 +230,46 @@ class ConfigStore:
                     self.save()
                     return new_app
         return None
+
+    def set_pinned(self, app_id: str, pinned: bool) -> dict[str, Any] | None:
+        with self._lock:
+            apps = self.apps()
+            target = None
+            for app in apps:
+                if app.get("id") == app_id:
+                    target = app
+                    break
+            if target is None:
+                return None
+            target["pinned"] = bool(pinned)
+            pinned_apps = [a for a in apps if a.get("pinned")]
+            others = [a for a in apps if not a.get("pinned")]
+            self.data["apps"] = pinned_apps + others
+            self.save()
+            return target
+
+    def reorder_apps(self, ordered_ids: list[str]) -> bool:
+        with self._lock:
+            apps = self.apps()
+            by_id = {str(a.get("id") or ""): a for a in apps}
+            ids = [str(x) for x in ordered_ids]
+            if len(ids) != len(apps) or set(ids) != set(by_id):
+                return False
+            ordered = [by_id[app_id] for app_id in ids]
+            pinned_apps = [a for a in ordered if a.get("pinned")]
+            others = [a for a in ordered if not a.get("pinned")]
+            self.data["apps"] = pinned_apps + others
+            self.save()
+            return True
+
+    def replace_from_import(self, raw: dict[str, Any], preserve_window: bool = True) -> None:
+        with self._lock:
+            current_window = copy.deepcopy(self.settings().get("window")) if preserve_window else None
+            normalized = self._normalize(raw)
+            if preserve_window and isinstance(current_window, dict):
+                normalized.setdefault("settings", {})["window"] = current_window
+            self.data = normalized
+            self.save()
 
     def remove_app(self, app_id: str) -> bool:
         with self._lock:
