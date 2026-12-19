@@ -1662,6 +1662,8 @@ class MainWindow(QMainWindow):
 
     def _frameless_hit_test(self, message: int) -> int:
         """Вычисляет зону изменения размера безрамного окна по сообщению WM_NCHITTEST."""
+        if self.isMaximized():
+            return 0
         import ctypes.wintypes as wintypes
 
         msg = wintypes.MSG.from_address(int(message))
@@ -1692,19 +1694,6 @@ class MainWindow(QMainWindow):
                 return 12  # HTTOP
             if bottom:
                 return 15  # HTBOTTOM
-        titlebar = getattr(self, "_titlebar", None)
-        if titlebar is not None:
-            tb_origin = titlebar.mapTo(self, QPoint(0, 0))
-            tb_rect = QRect(tb_origin, titlebar.size())
-            if tb_rect.contains(pos):
-                for button in titlebar.findChildren(QPushButton) + titlebar.findChildren(QToolButton):
-                    if not button.isVisible():
-                        continue
-                    btn_origin = button.mapTo(self, QPoint(0, 0))
-                    btn_rect = QRect(btn_origin, button.size())
-                    if btn_rect.contains(pos):
-                        return 0
-                return 2  # HTCAPTION: перетаскивание и двойной клик для разворачивания
         return 0
 
     def nativeEvent(self, eventType, message):  # noqa: N802

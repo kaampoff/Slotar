@@ -1,10 +1,16 @@
 """Саундпад внутри раздела «Приложения»: плитки звуков и воспроизведение в один клик."""
 from __future__ import annotations
 
+import os
+import subprocess
+import threading
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -19,8 +25,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.paths import data_dir
 from core.soundpad import AUDIO_EXTENSIONS, make_sound, normalize_sounds
-from ui.widgets import ToggleSwitch
+from ui.widgets import ToggleSwitch, confirm
+
+VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip"
+VBCABLE_SITE = "https://vb-audio.com/Cable/"
+_VIRTUAL_KEYWORDS = ("cable input", "cable", "soundpad", "virtual", "voicemeeter", "vb-audio", "vb cable")
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
@@ -86,6 +97,7 @@ class SoundCard(QFrame):
 
 class SoundpadPage(QWidget):
     notify = Signal(str, str)
+    _setup_finished = Signal(bool, str)
 
     def __init__(self, config: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -99,6 +111,8 @@ class SoundpadPage(QWidget):
         self._mic_player: Any = None
         self._mic_audio: Any = None
         self._mic_devices: list[Any] = []
+        self._setup_running = False
+        self._setup_finished.connect(self._on_setup_finished)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -178,8 +192,7 @@ class SoundpadPage(QWidget):
         mic_top.addWidget(self._mic_switch, 0, Qt.AlignVCenter)
         mic_layout.addLayout(mic_top)
         mic_hint = QLabel(
-            "Выберите виртуальный кабель (например, CABLE Input). В Discord или игре укажите CABLE Output как микрофон - "
-            "звук из саундпада пойдёт в голосовой чат одновременно с динамиками.",
+            "Включите, чтобы слышать звук в динамиках или наушниках и одновременно отправлять его в Discord или игру как с микрофона.",
             mic_card,
         )
         mic_hint.setObjectName("Small")
@@ -193,6 +206,7 @@ class SoundpadPage(QWidget):
         self._mic_device_combo = QComboBox(mic_card)
         self._mic_device_combo.setMinimumWidth(260)
         self._mic_device_combo.setEnabled(False)
+        self._mic_device_combo.currentIndexChanged.connect(self._update_mic_status)
         mic_row.addWidget(self._mic_device_combo, 1)
         refresh_btn = QPushButton("Обновить", mic_card)
         refresh_btn.setObjectName("Ghost")
@@ -200,6 +214,24 @@ class SoundpadPage(QWidget):
         refresh_btn.clicked.connect(self._reload_mic_devices)
         mic_row.addWidget(refresh_btn, 0)
         mic_layout.addLayout(mic_row)
+        self._mic_status_label = QLabel("", mic_card)
+        self._mic_status_label.setObjectName("Small")
+        self._mic_status_label.setWordWrap(True)
+        mic_layout.addWidget(self._mic_status_label)
+        install_row = QHBoxLayout()
+        install_row.setSpacing(8)
+        install_row.addStretch(1)
+        site_btn = QPushButton("Сайт VB-Audio", mic_card)
+        site_btn.setObjectName("Ghost")
+        site_btn.setCursor(Qt.PointingHandCursor)
+        site_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(VBCABLE_SITE)))
+        install_row.addWidget(site_btn)
+        self._install_cable_btn = QPushButton("Установить виртуальный кабель", mic_card)
+        self._install_cable_btn.setObjectName("Secondary")
+        self._install_cable_btn.setCursor(Qt.PointingHandCursor)
+        self._install_cable_btn.clicked.connect(self._install_virtual_cable)
+        install_row.addWidget(self._install_cable_btn)
+        mic_layout.addLayout(install_row)
         layout.addWidget(mic_card)
         self._reload_mic_devices()
 
@@ -289,12 +321,64 @@ class SoundpadPage(QWidget):
             self._save()
             self._rebuild_cards()
 
+    @staticmethod
+    def _is_virtual_name(description: str) -> bool:
+        lowered = str(description or "").lower()
+        return any(word in lowered for word in _VIRTUAL_KEYWORDS)
+
+    def _selected_mic_device(self) -> Any:
+        index = self._mic_device_combo.currentIndex()
+        if 0 <= index < len(self._mic_devices):
+            return self._mic_devices[index]
+        return None
+
+    def _update_mic_status(self, *_: Any) -> None:
+        if not hasattr(self, "_mic_status_label"):
+            return
+        if not _HAS_MULTIMEDIA:
+            self._mic_status_label.setText("Модуль QtMultimedia недоступен - дублирование в микрофон не работает.")
+            return
+        if not self._mic_devices:
+            self._mic_status_label.setText(
+                "Виртуальный кабель не найден. Нажмите «Установить виртуальный кабель» или установите VB-Audio Virtual Cable вручную, затем нажмите «Обновить»."
+            )
+            return
+        device = self._selected_mic_device()
+        description = str(device.description() or "") if device is not None else ""
+        if not bool(self._mic_switch.isChecked()):
+            if self._is_virtual_name(description):
+                self._mic_status_label.setText(
+                    f"Готово: «{description}» будет получать звук при включении дублирования. В Discord или игре выберите CABLE Output как микрофон."
+                )
+            else:
+                self._mic_status_label.setText(
+                    "Виртуальный кабель не найден. Установите его кнопкой «Установить виртуальный кабель», затем нажмите «Обновить»."
+                )
+            return
+        if device is None:
+            self._mic_status_label.setText("Не выбрано устройство для дублирования в микрофон.")
+        elif self._is_virtual_name(description):
+            self._mic_status_label.setText(
+                f"Звук идёт в динамики и в «{description}». В Discord или игре выберите CABLE Output как микрофон."
+            )
+        else:
+            self._mic_status_label.setText(
+                f"Сейчас выбрано обычное устройство «{description}» - собеседники его не услышат. Установите виртуальный кабель и выберите CABLE Input."
+            )
+
     def _reload_mic_devices(self) -> None:
+        previous_description = ""
+        device = self._selected_mic_device()
+        if device is not None:
+            previous_description = str(device.description() or "")
         self._mic_devices = []
+        self._mic_device_combo.blockSignals(True)
         self._mic_device_combo.clear()
         if not _HAS_MULTIMEDIA or QMediaDevices is None:
             self._mic_device_combo.addItem("QtMultimedia недоступен")
+            self._mic_device_combo.blockSignals(False)
             self._mic_device_combo.setEnabled(False)
+            self._update_mic_status()
             return
         try:
             devices = list(QMediaDevices.audioOutputs())
@@ -303,28 +387,101 @@ class SoundpadPage(QWidget):
         self._mic_devices = devices
         if not devices:
             self._mic_device_combo.addItem("Устройства вывода не найдены")
+            self._mic_device_combo.blockSignals(False)
             self._mic_device_combo.setEnabled(False)
+            self._update_mic_status()
             return
         preferred = 0
-        for index, device in enumerate(devices):
-            description = str(device.description() or "Устройство")
-            if bool(getattr(device, "isDefault", lambda: False)()):
+        virtual_index = -1
+        previous_index = -1
+        for index, item in enumerate(devices):
+            description = str(item.description() or "Устройство")
+            if bool(getattr(item, "isDefault", lambda: False)()):
                 description += " (по умолчанию)"
-            self._mic_device_combo.addItem(description, device)
-            if "cable input" in description.lower():
+            self._mic_device_combo.addItem(description, item)
+            if previous_description and description.startswith(previous_description):
+                previous_index = index
+            if virtual_index < 0 and self._is_virtual_name(description):
+                virtual_index = index
                 preferred = index
+        if virtual_index < 0 and previous_index >= 0:
+            preferred = previous_index
         self._mic_device_combo.setCurrentIndex(preferred)
-        self._mic_device_combo.setEnabled(self._mic_switch.isChecked())
+        self._mic_device_combo.blockSignals(False)
+        self._mic_device_combo.setEnabled(bool(self._mic_switch.isChecked()) and bool(self._mic_devices))
+        self._update_mic_status()
 
     def _on_mic_toggled(self, checked: bool) -> None:
         if not self._mic_devices:
             self._reload_mic_devices()
         self._mic_device_combo.setEnabled(bool(checked) and bool(self._mic_devices))
+        if checked:
+            device = self._selected_mic_device()
+            description = str(device.description() or "") if device is not None else ""
+            if device is None or not self._is_virtual_name(description):
+                self.notify.emit(
+                    "Виртуальный кабель не найден. Нажмите «Установить виртуальный кабель», затем выберите CABLE Input.",
+                    "warning",
+                )
         if not checked and self._mic_player is not None:
             try:
                 self._mic_player.stop()
             except Exception:
                 pass
+        self._update_mic_status()
+
+    def _install_virtual_cable(self) -> None:
+        if self._setup_running:
+            return
+        if not confirm(
+            self,
+            "Установить виртуальный кабель?",
+            "Будет скачан и установлен официальный VB-Audio Virtual Cable. Он нужен, чтобы Discord и игры слышали звук саундпада как микрофон. Продолжить?",
+            confirm_text="Установить",
+        ):
+            return
+        self._setup_running = True
+        self._install_cable_btn.setEnabled(False)
+        self._install_cable_btn.setText("Установка…")
+
+        def worker() -> None:
+            try:
+                folder = data_dir() / "drivers" / "vbcable"
+                folder.mkdir(parents=True, exist_ok=True)
+                archive = folder / "VBCABLE_Driver_Pack43.zip"
+                request = urllib.request.Request(VBCABLE_URL, headers={"User-Agent": "Slotar-Soundpad/1.0"})
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    archive.write_bytes(response.read())
+                with zipfile.ZipFile(archive) as zipped:
+                    zipped.extractall(folder)
+                candidates = [folder / "VBCABLE_Setup_x64.exe", folder / "VBCABLE_Setup.exe"]
+                setup = next((path for path in candidates if path.exists()), None)
+                if setup is None:
+                    raise RuntimeError("В архиве не найден установщик VB-Cable")
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                result = subprocess.run(
+                    [str(setup), "-i", "-h"],
+                    cwd=str(folder),
+                    capture_output=True,
+                    text=True,
+                    timeout=240,
+                    creationflags=creationflags,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(f"Установщик завершился с кодом {result.returncode}")
+                self._setup_finished.emit(True, "Виртуальный кабель установлен. Нажмите «Обновить» в устройстве для микрофона. Если устройство не появилось, перезапустите Slotar или ПК.")
+            except Exception as exc:
+                self._setup_finished.emit(False, f"Не удалось установить виртуальный кабель: {exc}")
+
+        threading.Thread(target=worker, name="slotar-vbcable", daemon=True).start()
+
+    def _on_setup_finished(self, ok: bool, message: str) -> None:
+        self._setup_running = False
+        self._install_cable_btn.setEnabled(True)
+        self._install_cable_btn.setText("Установить виртуальный кабель")
+        self.notify.emit(message, "success" if ok else "error")
+        if ok:
+            self._reload_mic_devices()
 
     def _ensure_player(self) -> bool:
         if not _HAS_MULTIMEDIA:
@@ -334,6 +491,13 @@ class SoundpadPage(QWidget):
             self._audio_output.setVolume(self._volume_slider.value() / 100.0)
             self._player = QMediaPlayer(self)
             self._player.setAudioOutput(self._audio_output)
+        if QMediaDevices is not None:
+            try:
+                default_output = QMediaDevices.defaultAudioOutput()
+                if not default_output.isNull():
+                    self._audio_output.setDevice(default_output)
+            except Exception:
+                pass
         return True
 
     def _ensure_mic_player(self) -> bool:
