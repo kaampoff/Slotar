@@ -203,6 +203,7 @@ class MainWindow(QMainWindow):
         self._apply_theme(self.theme, persist=False)
         self._apply_tile_appearance()
         self._apply_effects_settings()
+        self._apply_compact_mode()
         self._apply_scenario_hotkeys()
         app = QApplication.instance()
         if app is not None:
@@ -281,12 +282,18 @@ class MainWindow(QMainWindow):
         self._tab_bar.setVisible(False)
         self._body = body
 
-        # Подпись версии всегда в левом нижнем углу окна, на любой странице.
-        self._corner_version = QLabel(f"Version {__version__}", self._root)
+        # Нижняя полоска: подпись версии всегда в левом нижнем углу и не перекрывает страницы.
+        footer = QWidget(self._root)
+        footer.setObjectName("Transparent")
+        footer.setFixedHeight(22)
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(14, 0, 44, 4)
+        footer_layout.setSpacing(0)
+        self._corner_version = QLabel(f"Version {__version__}", footer)
         self._corner_version.setObjectName("Caption")
-        self._corner_version.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self._corner_version.setStyleSheet("background: transparent;")
-        self._corner_version.adjustSize()
+        footer_layout.addWidget(self._corner_version, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        footer_layout.addStretch(1)
+        root_layout.addWidget(footer)
 
         # ---------- Тосты и ручка изменения размера ----------
         self._toast = Toast(self._root)
@@ -355,6 +362,7 @@ class MainWindow(QMainWindow):
         self.customization_page.notify.connect(self.show_toast)
         self.customization_page.effects_changed.connect(self._apply_effects_settings)
         self.customization_page.tile_appearance_changed.connect(self._apply_tile_appearance)
+        self.customization_page.interface_changed.connect(self._on_interface_changed)
 
         self.settings_page.update_check_requested.connect(self._on_manual_update_check)
         self.settings_page.update_install_requested.connect(self._on_update_install)
@@ -1192,6 +1200,94 @@ class MainWindow(QMainWindow):
                     pass
                 self._finish_page_animation(page, anim)
 
+    def _iter_layouts(self, layout: Any, seen: set[int] | None = None):
+        if layout is None:
+            return
+        if seen is None:
+            seen = set()
+        if id(layout) in seen:
+            return
+        seen.add(id(layout))
+        yield layout
+        try:
+            count = layout.count()
+        except Exception:
+            return
+        for index in range(count):
+            try:
+                item = layout.itemAt(index)
+            except Exception:
+                continue
+            if item is None:
+                continue
+            sub = item.layout()
+            if sub is not None:
+                yield from self._iter_layouts(sub, seen)
+            widget = item.widget()
+            if widget is None:
+                continue
+            if isinstance(widget, QStackedWidget):
+                for page_index in range(widget.count()):
+                    page = widget.widget(page_index)
+                    if page is not None:
+                        yield from self._iter_layouts(page.layout(), seen)
+            if isinstance(widget, QScrollArea):
+                inner = widget.widget()
+                if inner is not None:
+                    yield from self._iter_layouts(inner.layout(), seen)
+            child_layout = widget.layout()
+            if child_layout is not None:
+                yield from self._iter_layouts(child_layout, seen)
+
+    def _on_interface_changed(self) -> None:
+        self._apply_compact_mode()
+
+    def _apply_compact_mode(self) -> None:
+        """Компактный режим: уменьшает отступы, промежутки и заголовки по всему окну."""
+        try:
+            compact = bool(self.config.settings().get("compact_mode", False))
+        except Exception:
+            compact = False
+        metrics: dict[int, tuple[tuple[int, int, int, int], int]] = getattr(self, "_compact_layout_metrics", {})
+        self._compact_layout_metrics = metrics
+        factor = 0.5 if compact else 1.0
+        spacing_factor = 0.6 if compact else 1.0
+        root_layout = self._root.layout() if hasattr(self, "_root") else None
+        for layout in self._iter_layouts(root_layout):
+            key = id(layout)
+            try:
+                if key not in metrics:
+                    margins = layout.contentsMargins()
+                    metrics[key] = (
+                        (margins.left(), margins.top(), margins.right(), margins.bottom()),
+                        int(layout.spacing()),
+                    )
+                (left, top, right, bottom), spacing = metrics[key]
+                if compact:
+                    layout.setContentsMargins(
+                        int(round(left * factor)),
+                        int(round(top * factor)),
+                        int(round(right * factor)),
+                        int(round(bottom * factor)),
+                    )
+                    layout.setSpacing(max(2, int(round(spacing * spacing_factor))))
+                else:
+                    layout.setContentsMargins(left, top, right, bottom)
+                    layout.setSpacing(spacing)
+            except Exception:
+                continue
+        try:
+            self._titlebar.set_compact(compact)
+        except Exception:
+            pass
+        try:
+            for label in self.findChildren(QLabel):
+                if label.objectName() in ("H1", "H2", "H3"):
+                    label.setProperty("compact", bool(compact))
+                    repolish(label)
+        except Exception:
+            pass
+
     def _apply_tile_appearance(self) -> None:
         settings = self.config.settings()
         style = str(settings.get("tile_style") or "solid")
@@ -1720,13 +1816,6 @@ class MainWindow(QMainWindow):
             self._overlay_effects.raise_()
         self._grip.move(max(0, rect.width() - self._grip.width() - 4), max(0, rect.height() - self._grip.height() - 4))
         self._grip.raise_()
-        if hasattr(self, "_corner_version"):
-            self._corner_version.adjustSize()
-            self._corner_version.move(
-                14,
-                max(0, rect.height() - self._corner_version.height() - 8),
-            )
-            self._corner_version.raise_()
         if self._toast.isVisible():
             self._toast._reposition()
             self._toast.raise_()

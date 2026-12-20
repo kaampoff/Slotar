@@ -276,7 +276,7 @@ class MainMenuPage(QWidget):
         host.setObjectName("PageBody")
         scroll.setWidget(host)
         host_row = QHBoxLayout(host)
-        host_row.setContentsMargins(18, 14, 18, 36)
+        host_row.setContentsMargins(18, 14, 18, 18)
         host_row.setSpacing(0)
         content = QWidget(host)
         content.setObjectName("Transparent")

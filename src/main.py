@@ -114,6 +114,21 @@ def main() -> int:
     ensure_dirs()
     log = setup_logging()
 
+    # Масштаб интерфейса применяется на уровне Qt до создания QApplication.
+    try:
+        from core.config import ConfigStore as _BootConfig
+
+        boot_settings = _BootConfig().settings()
+        scale_value = int(boot_settings.get("ui_scale") or 100)
+        if scale_value not in (100, 110, 125, 150):
+            scale_value = 100
+        if scale_value != 100:
+            os.environ["QT_SCALE_FACTOR"] = f"{scale_value / 100.0:.2f}"
+        else:
+            os.environ.pop("QT_SCALE_FACTOR", None)
+    except Exception:
+        pass
+
     try:
         QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     except Exception:

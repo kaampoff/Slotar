@@ -62,6 +62,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "soundpad_to_headphones": True,
     "tile_style": "solid",
     "tile_opacity": 100,
+    "ui_scale": 100,
+    "compact_mode": False,
     "sidebar_position": "left",
     "sidebar_width": 224,
     "sidebar_order": list(PAGE_IDS),

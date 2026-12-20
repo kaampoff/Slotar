@@ -29,7 +29,15 @@ class CustomizationPage(QWidget):
     notify = Signal(str, str)
     effects_changed = Signal()
     tile_appearance_changed = Signal()
+    interface_changed = Signal()
     sidebar_changed = Signal()
+
+    UI_SCALE_OPTIONS: tuple[tuple[int, str], ...] = (
+        (100, "100% — обычный"),
+        (110, "110%"),
+        (125, "125% — крупнее"),
+        (150, "150% — крупный"),
+    )
 
     def __init__(self, config: Any, theme_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -142,6 +150,7 @@ class CustomizationPage(QWidget):
         outer.addWidget(content)
         self._build_effects_card(content)
         self._build_tile_card(content)
+        self._build_interface_card(content)
         self._content_layout.addStretch(1)
         return page
 
@@ -248,7 +257,70 @@ class CustomizationPage(QWidget):
         layout.addWidget(opacity_row)
         self._content_layout.addWidget(card)
 
+    def _build_interface_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Интерфейс")
+        desc = QLabel(
+            "Масштаб всего интерфейса для больших мониторов и компактный режим для маленьких экранов.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+
+        scale_row = QWidget(card)
+        scale_row.setObjectName("Transparent")
+        scale_layout = QHBoxLayout(scale_row)
+        scale_layout.setContentsMargins(0, 0, 0, 0)
+        scale_layout.setSpacing(14)
+        scale_title = QLabel("Масштаб интерфейса", scale_row)
+        scale_title.setStyleSheet("font-weight: 600;")
+        scale_layout.addWidget(scale_title, 1)
+        self._scale_combo = QComboBox(scale_row)
+        self._scale_combo.setMinimumWidth(210)
+        for value, title in self.UI_SCALE_OPTIONS:
+            self._scale_combo.addItem(title, value)
+        self._scale_combo.currentIndexChanged.connect(self._on_interface_changed)
+        scale_layout.addWidget(self._scale_combo, 0, Qt.AlignVCenter)
+        layout.addWidget(scale_row)
+        scale_hint = QLabel("Масштаб применится после перезапуска Slotar.", card)
+        scale_hint.setObjectName("Small")
+        scale_hint.setWordWrap(True)
+        layout.addWidget(scale_hint)
+
+        layout.addWidget(hline(card))
+
+        self._compact_switch = ToggleSwitch(card)
+        self._compact_switch.toggled.connect(self._on_interface_changed)
+        layout.addWidget(
+            self._switch_row(
+                card,
+                "Компактный режим",
+                "Уменьшает отступы, промежутки и заголовки — на экране помещается больше.",
+                self._compact_switch,
+            )
+        )
+        self._content_layout.addWidget(card)
+
     # ---------- обработчики ----------
+    def _on_interface_changed(self, *_: Any) -> None:
+        if self._refreshing:
+            return
+        try:
+            scale_value = int(self._scale_combo.currentData() or 100)
+        except (TypeError, ValueError):
+            scale_value = 100
+        previous_scale = self.config.settings().get("ui_scale", 100)
+        self.config.update_settings(
+            ui_scale=scale_value,
+            compact_mode=bool(self._compact_switch.isChecked()),
+        )
+        self.interface_changed.emit()
+        try:
+            if int(previous_scale or 100) != scale_value:
+                self.notify.emit("Масштаб интерфейса применится после перезапуска Slotar", "info")
+        except (TypeError, ValueError):
+            pass
+
     def _on_effects_changed(self, *_: Any) -> None:
         if self._refreshing:
             return
@@ -309,6 +381,16 @@ class CustomizationPage(QWidget):
             self._tile_opacity_slider.setValue(opacity)
             self._tile_opacity_slider.blockSignals(False)
             self._tile_opacity_label.setText(f"{opacity}%")
+
+            try:
+                scale_value = int(s.get("ui_scale") or 100)
+            except (TypeError, ValueError):
+                scale_value = 100
+            idx = self._scale_combo.findData(scale_value)
+            self._scale_combo.blockSignals(True)
+            self._scale_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self._scale_combo.blockSignals(False)
+            self._compact_switch.set_checked_silent(bool(s.get("compact_mode", False)))
         finally:
             self._refreshing = False
 

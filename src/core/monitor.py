@@ -77,9 +77,34 @@ def _fast_memory() -> dict[str, float]:
 
 _SNAPSHOT: dict[str, Any] = {"ts": 0.0, "data": {}}
 _DISKS: dict[str, Any] = {"ts": 0.0, "data": []}
+_NET: dict[str, Any] = {"ts": 0.0, "sent": None, "recv": None, "sent_ps": 0.0, "recv_ps": 0.0}
 _SNAPSHOT_TTL = 0.8
 _DISKS_TTL = 5.0
 _DISK_FSTYPES = {"NTFS", "FAT32", "exFAT", "ReFS", "UDF", "ext4", "ext3", "btrfs", "xfs"}
+
+
+def _network_speed(now: float) -> tuple[float, float]:
+    """Скорость сети (байт/с): отдача и приём, по разнице счётчиков psutil."""
+    try:
+        counters = psutil.net_io_counters()
+    except Exception:
+        return 0.0, 0.0
+    sent = float(getattr(counters, "bytes_sent", 0.0))
+    recv = float(getattr(counters, "bytes_recv", 0.0))
+    last_ts = float(_NET["ts"] or 0.0)
+    last_sent = _NET["sent"]
+    last_recv = _NET["recv"]
+    _NET["ts"] = now
+    _NET["sent"] = sent
+    _NET["recv"] = recv
+    if last_sent is None or last_recv is None or now - last_ts <= 0.05:
+        return float(_NET["sent_ps"]), float(_NET["recv_ps"])
+    dt = max(0.05, now - last_ts)
+    sent_ps = max(0.0, (sent - float(last_sent)) / dt)
+    recv_ps = max(0.0, (recv - float(last_recv)) / dt)
+    _NET["sent_ps"] = sent_ps
+    _NET["recv_ps"] = recv_ps
+    return sent_ps, recv_ps
 
 
 def _disk_list() -> list[dict[str, Any]]:
@@ -137,8 +162,11 @@ def get_monitor_snapshot(force: bool = False) -> dict[str, Any]:
         process_count = len(psutil.pids())
     except Exception:
         process_count = 0
+    net_sent_ps, net_recv_ps = _network_speed(now)
     data = {
         "ts": now,
+        "net_sent": net_sent_ps,
+        "net_recv": net_recv_ps,
         "cpu_total": max(0.0, min(100.0, cpu_total)),
         "cpu_per_core": [max(0.0, min(100.0, x)) for x in percpu],
         "cpu_count": psutil.cpu_count(logical=True) or len(percpu) or 1,
@@ -232,6 +260,96 @@ def read_temperatures() -> list[dict[str, Any]]:
     return result
 
 
+def read_gpu_info() -> dict[str, Any] | None:
+    """Сведения о видеокарте NVIDIA через nvidia-smi (температура, загрузка, память, частота)."""
+    nvidia = shutil.which("nvidia-smi")
+    if not nvidia:
+        return None
+    query = (
+        "name,temperature.gpu,utilization.gpu,memory.used,memory.total,"
+        "clocks.current.graphics,clocks.max.graphics"
+    )
+    try:
+        out = subprocess.run(
+            [nvidia, f"--query-gpu={query}", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        return None
+    if out.returncode != 0:
+        return None
+    line = next((item.strip() for item in out.stdout.splitlines() if item.strip()), "")
+    if not line:
+        return None
+    parts = [chunk.strip() for chunk in line.split(",")]
+    if len(parts) < 7:
+        return None
+
+    def num(index: int) -> float:
+        try:
+            return float(parts[index].replace(",", "."))
+        except (ValueError, IndexError):
+            return 0.0
+
+    return {
+        "name": parts[0],
+        "temp": num(1),
+        "utilization": num(2),
+        "memory_used": num(3) * 1024.0 * 1024.0,
+        "memory_total": num(4) * 1024.0 * 1024.0,
+        "clock": num(5),
+        "clock_max": num(6),
+    }
+
+
+_PROC_CACHE: dict[int, Any] = {}
+
+
+def read_top_processes(limit: int = 8) -> list[dict[str, Any]]:
+    """Список процессов с загрузкой CPU и памятью; вызывать в фоновом потоке."""
+    try:
+        pids = psutil.pids()
+    except Exception:
+        return []
+    alive = set(int(pid) for pid in pids)
+    for pid in list(_PROC_CACHE):
+        if pid not in alive:
+            _PROC_CACHE.pop(pid, None)
+    cpu_count = max(1, int(psutil.cpu_count(logical=True) or 1))
+    rows: list[dict[str, Any]] = []
+    for pid in alive:
+        proc = _PROC_CACHE.get(pid)
+        if proc is None:
+            try:
+                proc = psutil.Process(pid)
+            except Exception:
+                continue
+            _PROC_CACHE[pid] = proc
+        try:
+            with proc.oneshot():
+                name = proc.name()
+                cpu = float(proc.cpu_percent(interval=None))
+                memory = int(proc.memory_info().rss)
+        except Exception:
+            _PROC_CACHE.pop(pid, None)
+            continue
+        rows.append(
+            {
+                "pid": pid,
+                "name": str(name or f"PID {pid}"),
+                "cpu": max(0.0, min(100.0, cpu / float(cpu_count))),
+                "memory": memory,
+            }
+        )
+    if len(_PROC_CACHE) > 2000:
+        _PROC_CACHE.clear()
+    rows.sort(key=lambda item: (-item["memory"], item["name"].lower()))
+    return rows[: max(1, int(limit))]
+
+
 def format_bytes(value: float, precision: int = 1) -> str:
     size = float(value or 0.0)
     for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
@@ -241,3 +359,7 @@ def format_bytes(value: float, precision: int = 1) -> str:
             return f"{size:.{precision}f} {unit}"
         size /= 1024.0
     return f"{size:.1f} ТБ"
+
+
+def format_speed(bytes_per_second: float) -> str:
+    return f"{format_bytes(max(0.0, float(bytes_per_second or 0.0)))}/с"

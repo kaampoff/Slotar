@@ -406,6 +406,74 @@ class AutoclickerAndEffectsTests(unittest.TestCase):
             temps = monitor.read_temperatures()
         self.assertEqual(temps, [{"name": "coretemp", "temp": 57.0}])
 
+    def test_network_speed_uses_counter_delta(self):
+        monitor._NET.update({"ts": 0.0, "sent": None, "recv": None, "sent_ps": 0.0, "recv_ps": 0.0})
+        first = mock.Mock(bytes_sent=1000, bytes_recv=2000)
+        second = mock.Mock(bytes_sent=1600, bytes_recv=4200)
+        with mock.patch.object(monitor.psutil, "net_io_counters", return_value=first):
+            self.assertEqual(monitor._network_speed(10.0), (0.0, 0.0))
+        with mock.patch.object(monitor.psutil, "net_io_counters", return_value=second):
+            self.assertEqual(monitor._network_speed(11.0), (600.0, 2200.0))
+        self.assertIn("/с", monitor.format_speed(1536))
+
+    def test_read_gpu_info_parses_nvidia_smi(self):
+        from types import SimpleNamespace as NS
+
+        ok = NS(
+            returncode=0,
+            stdout="NVIDIA GeForce RTX 3060, 52, 37, 2048, 12288, 1800, 2100\n",
+        )
+        with mock.patch.object(monitor.shutil, "which", return_value="nvidia-smi"), \
+                mock.patch.object(monitor.subprocess, "run", return_value=ok):
+            info = monitor.read_gpu_info()
+        self.assertEqual(info["name"], "NVIDIA GeForce RTX 3060")
+        self.assertEqual(info["temp"], 52.0)
+        self.assertEqual(info["utilization"], 37.0)
+        self.assertEqual(info["clock"], 1800.0)
+        self.assertEqual(int(info["memory_total"]), 12288 * 1024 * 1024)
+        with mock.patch.object(monitor.shutil, "which", return_value=None):
+            self.assertIsNone(monitor.read_gpu_info())
+
+    def test_read_top_processes_sorted_by_memory(self):
+        import contextlib
+        from types import SimpleNamespace as NS
+
+        class FakeProc:
+            def __init__(self, pid, name, cpu, rss):
+                self.pid = pid
+                self._name = name
+                self._cpu = cpu
+                self._rss = rss
+
+            def oneshot(self):
+                return contextlib.nullcontext()
+
+            def name(self):
+                return self._name
+
+            def cpu_percent(self, interval=None):
+                return self._cpu
+
+            def memory_info(self):
+                return NS(rss=self._rss)
+
+        procs = {
+            10: FakeProc(10, "small.exe", 10.0, 1024),
+            20: FakeProc(20, "big.exe", 50.0, 500_000),
+            30: FakeProc(30, "mid.exe", 5.0, 200_000),
+        }
+        monitor._PROC_CACHE.clear()
+        try:
+            with mock.patch.object(monitor.psutil, "pids", return_value=[10, 20, 30]), \
+                    mock.patch.object(monitor.psutil, "cpu_count", return_value=4), \
+                    mock.patch.object(monitor.psutil, "Process", side_effect=lambda pid: procs[pid]):
+                rows = monitor.read_top_processes(2)
+        finally:
+            monitor._PROC_CACHE.clear()
+        self.assertEqual([row["name"] for row in rows], ["big.exe", "mid.exe"])
+        self.assertEqual(rows[0]["memory"], 500_000)
+        self.assertAlmostEqual(rows[0]["cpu"], 50.0 / 4.0)
+
 
 class ProcessMonitoringTests(unittest.TestCase):
     def setUp(self):

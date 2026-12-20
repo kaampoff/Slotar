@@ -92,6 +92,9 @@ QLabel { background: transparent; }
 QLabel#H1 { font-family: "$font_display"; font-size: 27px; font-weight: 700; color: $text; }
 QLabel#H2 { font-family: "$font_display"; font-size: 18px; font-weight: 700; color: $text; }
 QLabel#H3 { font-family: "$font_display"; font-size: 15px; font-weight: 700; color: $text; }
+QLabel#H1[compact="true"] { font-size: 22px; }
+QLabel#H2[compact="true"] { font-size: 16px; }
+QLabel#H3[compact="true"] { font-size: 13px; }
 QLabel#Muted { color: $text_muted; font-size: 13px; }
 QLabel#Caption { color: $text_muted; font-size: 12px; font-weight: 500; }
 QLabel#Small { color: $text_muted; font-size: 12px; }

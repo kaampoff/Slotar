@@ -728,5 +728,55 @@ class MainMenuPageTests(unittest.TestCase):
         self.assertTrue(transitions_enabled())
 
 
+@unittest.skipIf(QApplication is None, "PySide6 недоступен")
+class CustomizationInterfaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_interface_controls_save_scale_and_compact_mode(self):
+        from ui.pages.customization_page import CustomizationPage
+
+        config = FakeConfig(ui_scale=100, compact_mode=False)
+        page = CustomizationPage(config, "graphite")
+        self.assertEqual(page._scale_combo.count(), len(CustomizationPage.UI_SCALE_OPTIONS))
+        emitted: list[bool] = []
+        page.interface_changed.connect(lambda: emitted.append(True))
+        page._scale_combo.setCurrentIndex(page._scale_combo.findData(125))
+        page._compact_switch.setChecked(True)
+        self.assertEqual(config.data["ui_scale"], 125)
+        self.assertTrue(config.data["compact_mode"])
+        self.assertTrue(emitted)
+
+    def test_monitoring_page_has_charts_gpu_and_processes(self):
+        from ui.pages.monitoring_page import LineChart, MonitoringPage
+
+        page = MonitoringPage(FakeConfig())
+        self.assertIsInstance(page._load_chart, LineChart)
+        self.assertIsInstance(page._net_chart, LineChart)
+        page._update_gpu(
+            {
+                "name": "RTX",
+                "temp": 50,
+                "utilization": 20,
+                "memory_used": 1024 ** 3,
+                "memory_total": 2 * 1024 ** 3,
+                "clock": 1500,
+                "clock_max": 1800,
+            }
+        )
+        self.assertEqual(page._gpu_name_label.text(), "RTX")
+        self.assertEqual(page._gpu_rows["temp"].text(), "50 °C")
+        self.assertEqual(page._gpu_rows["utilization"].text(), "20%")
+        page._update_processes(
+            [
+                {"pid": 1, "name": "a.exe", "cpu": 5.0, "memory": 1024 ** 2},
+                {"pid": 2, "name": "b.exe", "cpu": 1.0, "memory": 0},
+            ]
+        )
+        self.assertEqual(len(page._processes), 2)
+        self.assertEqual(page._proc_cpu_layout.count(), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

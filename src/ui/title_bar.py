@@ -75,6 +75,9 @@ class AppTitleBar(QFrame):
     def set_back_visible(self, visible: bool) -> None:
         self._back_btn.setVisible(bool(visible))
 
+    def set_compact(self, compact: bool) -> None:
+        self.setFixedHeight(36 if compact else 44)
+
     def set_maximized(self, maximized: bool) -> None:
         self._max_btn.set_glyph("restore" if maximized else "maximize")
         self._max_btn.setToolTip("Восстановить" if maximized else "Развернуть")
