@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -259,6 +260,200 @@ class EqualizerApoConfigTests(unittest.TestCase):
         self.assertIn("Preamp: -2 dB", cleaned)
 
 
+class InstallDiscoveryTests(unittest.TestCase):
+    def _make_install(
+        self,
+        folder: Path,
+        *,
+        editor: bool = True,
+        config: bool = True,
+        dll: bool = True,
+    ) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        if editor:
+            (folder / "Editor.exe").write_bytes(b"MZeditor")
+        if config:
+            make_config(folder, "Preamp: -3 dB\n")
+        if dll:
+            (folder / "EqualizerAPO.dll").write_bytes(b"MZdll")
+        return folder
+
+    def test_find_via_registry_installpath_custom_drive_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            custom = self._make_install(root / "D" / "ardor temple")
+            registry = eq.MemoryRegistryBackend()
+            registry.set_value(r"SOFTWARE\EqualizerAPO", "InstallPath", str(custom), eq.REG_SZ)
+            registry.set_value(
+                r"SOFTWARE\EqualizerAPO", "ConfigPath", str(custom / "config"), eq.REG_SZ
+            )
+
+            discovery = eq.find_equalizerapo_install(
+                registry=registry,
+                shortcut_roots=[],
+                drives=[],
+                program_files_dirs=[],
+                create_config=False,
+            )
+
+            self.assertEqual(discovery.program_dir, custom)
+            self.assertEqual(discovery.config_path, custom / "config" / "config.txt")
+            self.assertIn(r"HKLM\SOFTWARE\EqualizerAPO", discovery.source)
+            self.assertIn("InstallPath", discovery.source)
+            self.assertIn(r"реестр HKLM\SOFTWARE\EqualizerAPO", discovery.checked)
+            self.assertEqual(discovery.sources[0].kind, "реестр")
+            self.assertTrue(discovery.sources[0].exists)
+            self.assertTrue(discovery.sources[0].has_editor)
+            self.assertTrue(discovery.sources[0].has_config)
+            self.assertTrue(discovery.sources[0].has_dll)
+            self.assertEqual(discovery.sources[0].path, str(custom))
+
+    def test_find_via_registry_prefers_install_over_other_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry_install = self._make_install(root / "D" / "ardor temple")
+            pf_base = root / "PF"
+            self._make_install(pf_base / "EqualizerAPO")
+            registry = eq.MemoryRegistryBackend()
+            registry.set_value(
+                r"SOFTWARE\EqualizerAPO", "InstallPath", str(registry_install), eq.REG_SZ
+            )
+
+            discovery = eq.find_equalizerapo_install(
+                registry=registry,
+                shortcut_roots=[],
+                drives=[root / "D"],
+                program_files_dirs=[pf_base],
+                create_config=False,
+            )
+
+            self.assertEqual(discovery.program_dir, registry_install)
+            self.assertIn(r"HKLM\SOFTWARE\EqualizerAPO", discovery.source)
+            self.assertEqual(discovery.sources[0].kind, "реестр")
+
+    def test_find_via_registry_uninstall_string_with_quotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            custom = self._make_install(root / "Custom Drive" / "ardor temple")
+            registry = eq.MemoryRegistryBackend()
+            uninstall_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EqualizerAPO"
+            registry.set_value(uninstall_key, "DisplayName", "Equalizer APO", eq.REG_SZ)
+            registry.set_value(
+                uninstall_key,
+                "UninstallString",
+                f'"{custom / "Uninstall.exe"}" /S',
+                eq.REG_SZ,
+            )
+
+            discovery = eq.find_equalizerapo_install(
+                registry=registry,
+                shortcut_roots=[],
+                drives=[],
+                program_files_dirs=[],
+                create_config=False,
+            )
+
+            self.assertEqual(discovery.program_dir, custom)
+            self.assertIn("UninstallString", discovery.source)
+            self.assertIn("Uninstall\\EqualizerAPO", discovery.source)
+
+    def test_find_via_start_menu_shortcut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            custom = self._make_install(root / "Shortcut Install")
+            start_root = root / "Start Menu" / "Programs"
+            folder = start_root / "Equalizer APO 1.4.2"
+            folder.mkdir(parents=True)
+            lnk = folder / "Equalizer APO Configuration Editor.lnk"
+            lnk.write_bytes(b"fake-lnk")
+            registry = eq.MemoryRegistryBackend()
+            seen: list[Path] = []
+
+            def reader(path: Path) -> str:
+                seen.append(path)
+                return f'"{custom / "Editor.exe"}"'
+
+            discovery = eq.find_equalizerapo_install(
+                registry=registry,
+                shortcut_roots=[start_root],
+                shortcut_reader=reader,
+                drives=[],
+                program_files_dirs=[],
+                create_config=False,
+            )
+
+            self.assertEqual(seen, [lnk])
+            self.assertEqual(discovery.program_dir, custom)
+            self.assertIn(lnk.name, discovery.source)
+            self.assertTrue(any(source.kind == "ярлык" for source in discovery.sources))
+
+    def test_find_via_typical_program_files_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pf_base = root / "Program Files"
+            custom = self._make_install(pf_base / "EqualizerAPO")
+
+            discovery = eq.find_equalizerapo_install(
+                registry=eq.MemoryRegistryBackend(),
+                shortcut_roots=[],
+                drives=[],
+                program_files_dirs=[pf_base],
+                create_config=False,
+            )
+
+            self.assertEqual(discovery.program_dir, custom)
+            self.assertIn("типовая папка", discovery.source)
+            self.assertIn(f"поиск: {custom}", discovery.checked)
+
+    def test_find_via_fixed_drive_search_and_creates_missing_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            drive = root / "Drive D"
+            custom = drive / "ardor temple"
+            self._make_install(custom, editor=True, config=False, dll=True)
+
+            discovery = eq.find_equalizerapo_install(
+                registry=eq.MemoryRegistryBackend(),
+                shortcut_roots=[],
+                drives=[drive],
+                program_files_dirs=[],
+                create_config=True,
+            )
+
+            self.assertEqual(discovery.program_dir, custom)
+            self.assertEqual(discovery.config_path, custom / "config" / "config.txt")
+            self.assertTrue((custom / "config" / "config.txt").is_file())
+            self.assertEqual((custom / "config" / "config.txt").read_text(encoding="utf-8"), "")
+            self.assertTrue(discovery.config_created)
+            self.assertIn("поиск на диске", discovery.source)
+            self.assertTrue(
+                any(f"поиск на диске {drive}" in item for item in discovery.checked)
+            )
+
+    def test_find_missing_reports_all_checked_places(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            start_root = root / "Start Menu"
+            drive = root / "Drive D"
+            pf_base = root / "Program Files"
+
+            discovery = eq.find_equalizerapo_install(
+                registry=eq.MemoryRegistryBackend(),
+                shortcut_roots=[start_root],
+                drives=[drive],
+                program_files_dirs=[pf_base],
+                create_config=False,
+            )
+
+            self.assertIsNone(discovery.program_dir)
+            self.assertIsNone(discovery.config_path)
+            checked = "\n".join(discovery.checked)
+            self.assertIn(r"реестр HKLM\SOFTWARE\EqualizerAPO", checked)
+            self.assertIn(f"ярлыки: {start_root}", checked)
+            self.assertIn(f"поиск: {pf_base / 'EqualizerAPO'}", checked)
+            self.assertIn(f"поиск на диске {drive}", checked)
+
+
 class FakeInstallerProcess:
     def __init__(self, returncode: int = 0, exit_when=None) -> None:
         self.returncode = returncode
@@ -335,11 +530,14 @@ class EqualizerApoDownloadTests(unittest.TestCase):
             events: list[tuple[str, Any]] = []
             state = {"pids": [4242], "force": False, "now": 0.0}
 
+            title_closes = {"count": 0}
+
             def fake_popen(command, **kwargs):
                 events.append(("popen", list(command)))
                 config = program_dir / "config" / "config.txt"
                 config.parent.mkdir(parents=True, exist_ok=True)
                 config.write_text("Preamp: 0 dB\n", encoding="utf-8")
+                (program_dir / "Editor.exe").write_bytes(b"MZeditor")
                 return process
 
             def find_selector(dir_arg, **kwargs):
@@ -355,6 +553,11 @@ class EqualizerApoDownloadTests(unittest.TestCase):
                 state["pids"] = []
                 return True
 
+            def close_titles():
+                title_closes["count"] += 1
+                events.append(("titles", title_closes["count"]))
+                return True
+
             def fake_sleep(delay):
                 state["now"] += delay
 
@@ -365,6 +568,7 @@ class EqualizerApoDownloadTests(unittest.TestCase):
                 find_device_selector=find_selector,
                 close_device_selector=close_selector,
                 force_close_device_selector=force_close_selector,
+                close_title_windows=close_titles,
                 program_dir=program_dir,
                 poll_interval=0.5,
                 close_grace=1.0,
@@ -375,9 +579,60 @@ class EqualizerApoDownloadTests(unittest.TestCase):
             names = [name for name, _value in events]
             self.assertIn("close", names)
             self.assertIn("force", names)
+            self.assertIn("titles", names)
             self.assertLess(names.index("close"), names.index("force"))
             self.assertFalse(process.killed)
             self.assertTrue((program_dir / "config" / "config.txt").is_file())
+            self.assertTrue((program_dir / "Editor.exe").is_file())
+            self.assertGreaterEqual(title_closes["count"], 2)
+
+    def test_run_installer_monitors_late_device_selector_and_testing_apo_title(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            installer = Path(tmp) / eq.EQUALIZERAPO_INSTALLER_NAME
+            installer.write_bytes(b"MZfake")
+            events: list[tuple[str, Any]] = []
+            state = {"now": 0.0, "pids": [], "force": False}
+
+            def find_selector(dir_arg, **kwargs):
+                return list(state["pids"]) if state["now"] >= 0.4 else []
+
+            def fake_sleep(delay):
+                state["now"] += delay
+                if state["now"] >= 0.4 and not state["pids"] and not state["force"]:
+                    state["pids"] = [5555]
+
+            def close_title():
+                events.append(("title", state["now"]))
+                return True
+
+            def close_pid(pid):
+                events.append(("close", pid))
+                return True
+
+            def force_pid(pid):
+                events.append(("force", pid))
+                state["force"] = True
+                state["pids"] = []
+                return True
+
+            process = FakeInstallerProcess(exit_when=lambda: state["force"])
+            eq.run_installer_silent(
+                installer,
+                popen=lambda *a, **k: process,
+                find_device_selector=find_selector,
+                close_device_selector=close_pid,
+                force_close_device_selector=force_pid,
+                close_title_windows=close_title,
+                poll_interval=0.2,
+                close_grace=0.4,
+                clock=lambda: state["now"],
+                sleep=fake_sleep,
+            )
+            names = [name for name, _value in events]
+            self.assertIn("title", names)
+            self.assertIn("close", names)
+            self.assertIn("force", names)
+            self.assertFalse(process.killed)
 
     def test_run_installer_reports_exit_code_and_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -388,6 +643,7 @@ class EqualizerApoDownloadTests(unittest.TestCase):
                     installer,
                     popen=lambda *a, **k: FakeInstallerProcess(returncode=2),
                     find_device_selector=lambda *a, **k: [],
+                    close_title_windows=lambda: False,
                     clock=lambda: 0.0,
                     sleep=lambda _delay: None,
                 )
@@ -404,12 +660,48 @@ class EqualizerApoDownloadTests(unittest.TestCase):
                     installer,
                     popen=lambda *a, **k: process,
                     find_device_selector=lambda *a, **k: [],
+                    close_title_windows=lambda: False,
                     timeout=10.0,
                     clock=lambda: clock_state["now"],
                     sleep=fake_sleep,
                 )
             self.assertIn("не завершился", str(timeout_ctx.exception))
             self.assertTrue(process.killed)
+
+    def test_close_installer_titles_and_find_device_selector_any_install_path(self):
+        with mock.patch.object(eq, "close_device_selector_windows", return_value=True) as closer:
+            self.assertTrue(eq.close_installer_title_windows())
+        closer.assert_called_once_with(None, eq.INSTALLER_HELPER_WINDOW_TITLES)
+        titles = [title.lower() for title in eq.INSTALLER_HELPER_WINDOW_TITLES]
+        self.assertIn("testing apo installation on devices", titles)
+        self.assertIn("device selector", titles)
+
+        entries = [
+            {
+                "pid": 10,
+                "name": "DeviceSelector.exe",
+                "create_time": 100.0,
+                "exe": r"D:\ardor temple\DeviceSelector.exe",
+            },
+            {
+                "pid": 11,
+                "name": "DeviceSelector.exe",
+                "create_time": 1.0,
+                "exe": r"D:\ardor temple\DeviceSelector.exe",
+            },
+            {
+                "pid": 12,
+                "name": "Editor.exe",
+                "create_time": 100.0,
+                "exe": r"D:\ardor temple\Editor.exe",
+            },
+        ]
+        pids = eq.find_device_selector_pids(
+            r"C:\Program Files\EqualizerAPO",
+            started_after=100.0,
+            process_iter=lambda attrs=None: entries,
+        )
+        self.assertEqual(pids, [10])
 
 
 class EqualizerApoManagerTests(unittest.TestCase):
@@ -454,7 +746,7 @@ class EqualizerApoManagerTests(unittest.TestCase):
             manager = self._manager(root, installed=False)
             status = manager.status()
             self.assertFalse(status.installed)
-            self.assertEqual(status.message, "EqualizerAPO не установлен")
+            self.assertEqual(status.message, "EqualizerAPO не найден")
 
             manager2 = self._manager(root, installed=True)
             status2 = manager2.status()
@@ -627,6 +919,7 @@ class EqualizerApoManagerTests(unittest.TestCase):
                 config = program_dir / "config" / "config.txt"
                 config.parent.mkdir(parents=True, exist_ok=True)
                 config.write_text("Preamp: 0 dB\n", encoding="utf-8")
+                (program_dir / "Editor.exe").write_bytes(b"MZeditor")
 
             manager = eq.EqualizerApoManager(
                 program_dir=program_dir,
@@ -770,6 +1063,205 @@ class EqualizerApoManagerTests(unittest.TestCase):
             not_installed = self._manager(root / "none", installed=False)
             with self.assertRaises(eq.EqualizerApoError):
                 not_installed.reapply(device)
+
+    def test_custom_discovered_path_used_for_all_operations_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            registry = seed_registry()
+            custom = root / "D" / "ardor temple"
+            custom.mkdir(parents=True)
+            (custom / "Editor.exe").write_bytes(b"MZeditor")
+            (custom / "EqualizerAPO.dll").write_bytes(b"MZdll")
+            registry.set_value(r"SOFTWARE\EqualizerAPO", "InstallPath", str(custom), eq.REG_SZ)
+            restarts: list[str] = []
+            source_dll = make_dll(root / "source" / eq.DLL_TARGET_NAME)
+            manager = eq.EqualizerApoManager(
+                program_dir=None,
+                config_path=None,
+                dll_source=source_dll,
+                data_dir_path=root / "data",
+                plugin_log_path=root / "SlotarMicMixer_load.log",
+                registry=registry,
+                admin_check=lambda: True,
+                service_restarter=lambda: (restarts.append("restart") or True),
+                logger=NullLogger(),
+            )
+            device = next(d for d in manager.list_devices() if d.endpoint_id == TARGET_ID)
+            expected_config = custom / "config" / "config.txt"
+            expected_dll = expected_config.parent / eq.DLL_TARGET_NAME
+
+            with mock.patch.object(eq, "_start_menu_roots", return_value=[]), mock.patch.object(
+                eq, "_fixed_drive_roots", return_value=[]
+            ):
+                self.assertTrue(manager.is_installed())
+                self.assertEqual(manager.program_dir, custom)
+                self.assertEqual(manager.config_path, expected_config)
+                self.assertTrue(expected_config.is_file())
+                self.assertEqual(expected_config.read_text(encoding="utf-8"), "")
+                self.assertEqual(manager.target_dll_path, expected_dll)
+                self.assertTrue(manager._discovery.config_created)
+                self.assertIn(r"HKLM\SOFTWARE\EqualizerAPO", manager._discovery.source)
+                self.assertEqual(manager._discovery.sources[0].kind, "реестр")
+
+                status = manager.status(TARGET_ID, device.display_name)
+                self.assertTrue(status.installed)
+                self.assertFalse(status.configured)
+
+                result = manager.configure(device)
+                self.assertEqual(result.message, eq.SUCCESS_MESSAGE)
+                self.assertTrue(expected_dll.is_file())
+                self.assertEqual(expected_dll.read_bytes(), source_dll.read_bytes())
+                config_text = expected_config.read_text(encoding="utf-8")
+                self.assertIn(f"Device: {TARGET_ID}", config_text)
+                self.assertIn(f'VSTPlugin: Library "{expected_dll}"', config_text)
+                self.assertEqual(restarts, ["restart"])
+                self.assertTrue(manager.status(TARGET_ID, device.display_name).configured)
+
+                expected_dll.write_bytes(b"broken-dll")
+                expected_config.write_text("Preamp: -1 dB\n", encoding="utf-8")
+                manager.reapply(device)
+                self.assertEqual(expected_dll.read_bytes(), source_dll.read_bytes())
+                config_text = expected_config.read_text(encoding="utf-8")
+                self.assertIn("Preamp: -1 dB", config_text)
+                self.assertIn(f"Device: {TARGET_ID}", config_text)
+                self.assertEqual(config_text.count(eq.BLOCK_BEGIN), 1)
+                self.assertEqual(restarts, ["restart", "restart"])
+
+                log_path = manager.plugin_log_path
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(
+                    f"{eq.LOG_SESSION_MARKER_PREFIX}test\n"
+                    "mapping opened\n"
+                    "effClose process_calls=5 frames_mixed=480\n",
+                    encoding="utf-8",
+                )
+                setup = manager.check_setup(TARGET_ID, device.display_name)
+                self.assertTrue(setup.ok)
+                self.assertEqual(len(setup.checks), 5)
+                self.assertTrue(all(check.ok for check in setup.checks))
+
+                logs = root / "logs"
+                logs.mkdir()
+                (logs / "slotar.log").write_text("diag line\n", encoding="utf-8")
+
+                class RunnerResult:
+                    returncode = 0
+                    stdout = "Audiosrv|Running|Automatic\nAudioEndpointBuilder|Running|Automatic\n"
+                    stderr = ""
+
+                with mock.patch.object(eq, "logs_dir", return_value=logs):
+                    archive = manager.collect_diagnostics(
+                        TARGET_ID,
+                        device.display_name,
+                        output_dir=root / "diagnostics",
+                        runner=lambda *args, **kwargs: RunnerResult(),
+                        process_iter=lambda attrs=None: [],
+                    )
+                with zipfile.ZipFile(archive) as zipped:
+                    report = zipped.read("report.txt").decode("utf-8")
+                self.assertIn("== Поиск EqualizerAPO ==", report)
+                self.assertIn(f"Использованный путь: {custom}", report)
+                self.assertIn("Editor.exe=есть", report)
+                self.assertIn("config.txt=есть", report)
+                self.assertIn("EqualizerAPO.dll=есть", report)
+                self.assertIn(r"реестр HKLM\SOFTWARE\EqualizerAPO", report)
+                self.assertIn("InstallPath", report)
+                self.assertIn("== Ключи установки EqualizerAPO в реестре ==", report)
+                self.assertIn(str(custom), report)
+
+                disconnect = manager.disconnect()
+                self.assertEqual(disconnect.message, "Отключено")
+                self.assertEqual(expected_config.read_text(encoding="utf-8"), "Preamp: -1 dB\n")
+                self.assertFalse(manager.status(TARGET_ID, device.display_name).configured)
+
+    def test_missing_equalizerapo_message_lists_checked_places(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            discovery = eq.InstallDiscovery(
+                checked=[
+                    r"реестр HKLM\SOFTWARE\EqualizerAPO",
+                    r"ярлыки: C:\ProgramData\Microsoft\Windows\Start Menu\Programs",
+                    r"поиск на диске D:\ (типовые папки и верхний уровень)",
+                ]
+            )
+            manager = eq.EqualizerApoManager(
+                program_dir=None,
+                config_path=None,
+                dll_source=make_dll(root / "source" / eq.DLL_TARGET_NAME),
+                data_dir_path=root / "data",
+                plugin_log_path=root / "SlotarMicMixer_load.log",
+                registry=eq.MemoryRegistryBackend(),
+                admin_check=lambda: True,
+                service_restarter=lambda: True,
+                logger=NullLogger(),
+            )
+            device = eq.CaptureDevice(TARGET_ID, "Микрофон", "ME6S")
+
+            with mock.patch.object(eq, "find_equalizerapo_install", return_value=discovery):
+                self.assertFalse(manager.is_installed())
+                status = manager.status(TARGET_ID, device.display_name)
+                self.assertFalse(status.installed)
+                self.assertEqual(status.message, "EqualizerAPO не найден")
+
+                with self.assertRaises(eq.EqualizerApoError) as ctx:
+                    manager.reapply(device)
+                message = str(ctx.exception)
+                self.assertIn("EqualizerAPO не найден", message)
+                self.assertIn(r"HKLM\SOFTWARE\EqualizerAPO", message)
+                self.assertIn("ярлыки:", message)
+                self.assertIn(r"поиск на диске D:", message)
+
+                setup = manager.check_setup(TARGET_ID, device.display_name)
+                self.assertFalse(setup.ok)
+                self.assertFalse(setup.checks[0].ok)
+                self.assertIn("EqualizerAPO не найден", setup.checks[0].detail)
+                self.assertIn(r"HKLM\SOFTWARE\EqualizerAPO", setup.checks[0].detail)
+                self.assertEqual(setup.checks[1].detail, "EqualizerAPO не найден")
+                self.assertEqual(setup.checks[2].detail, "EqualizerAPO не найден")
+
+    def test_found_path_is_cached_and_researched_after_disappearing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            custom = root / "cached install"
+            custom.mkdir()
+            make_config(custom, "Preamp: 0 dB\n")
+            (custom / "Editor.exe").write_bytes(b"MZeditor")
+            discovery = eq.InstallDiscovery(
+                program_dir=custom,
+                config_path=custom / "config" / "config.txt",
+                source=r"HKLM\SOFTWARE\EqualizerAPO :: InstallPath = " + str(custom),
+                checked=[r"реестр HKLM\SOFTWARE\EqualizerAPO"],
+                sources=[
+                    eq._inspect_install_dir(
+                        "реестр",
+                        r"HKLM\SOFTWARE\EqualizerAPO :: InstallPath",
+                        custom,
+                    )
+                ],
+            )
+            empty = eq.InstallDiscovery(checked=[r"реестр HKLM\SOFTWARE\EqualizerAPO"])
+            manager = eq.EqualizerApoManager(
+                program_dir=None,
+                config_path=None,
+                dll_source=make_dll(root / "source" / eq.DLL_TARGET_NAME),
+                data_dir_path=root / "data",
+                plugin_log_path=root / "SlotarMicMixer_load.log",
+                registry=eq.MemoryRegistryBackend(),
+                admin_check=lambda: True,
+                service_restarter=lambda: True,
+                logger=NullLogger(),
+            )
+
+            with mock.patch.object(
+                eq, "find_equalizerapo_install", side_effect=[discovery, empty]
+            ) as finder:
+                self.assertTrue(manager.is_installed())
+                self.assertEqual(finder.call_count, 1)
+                self.assertTrue(manager.is_installed())
+                self.assertEqual(finder.call_count, 1)
+                shutil.rmtree(custom)
+                self.assertFalse(manager.is_installed())
+                self.assertEqual(finder.call_count, 2)
 
     def test_plugin_log_session_rotation_and_freshness(self):
         with tempfile.TemporaryDirectory() as tmp:

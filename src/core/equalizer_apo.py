@@ -21,7 +21,7 @@ import tempfile
 import time
 import urllib.request
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -50,10 +50,21 @@ EQUALIZERAPO_INSTALLER_SHA256 = (
     "7403be7427bbe1936a40dded082829b6e217fc4f5990fee5cba501f0ae055afa"
 )
 DEVICE_SELECTOR_PROCESS_NAME = "DeviceSelector.exe"
+INSTALLER_HELPER_WINDOW_TITLES = (
+    "Testing APO installation on devices",
+    "Device Selector",
+)
 PLUGIN_LOG_FILENAME = "SlotarMicMixer_load.log"
 LOG_SESSION_MARKER_PREFIX = "# Slotar session start "
-DEFAULT_PROGRAM_DIR = (
-    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "EqualizerAPO"
+REGISTRY_INSTALL_KEYS = (
+    r"SOFTWARE\EqualizerAPO",
+    r"SOFTWARE\WOW6432Node\EqualizerAPO",
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EqualizerAPO",
+    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\EqualizerAPO",
+)
+UNINSTALL_BASE_KEYS = (
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
 )
 DLL_TARGET_NAME = "SlotarMicMixer.dll"
 BLOCK_BEGIN = "# Slotar Soundpad begin"
@@ -135,6 +146,33 @@ class DisconnectResult:
     message: str
     reboot_required: bool
     removed_blocks: int
+
+
+@dataclass(frozen=True)
+class InstallSource:
+    kind: str
+    origin: str
+    path: str
+    exists: bool = False
+    has_editor: bool = False
+    has_config: bool = False
+    has_dll: bool = False
+
+
+@dataclass
+class InstallDiscovery:
+    program_dir: Path | None = None
+    config_path: Path | None = None
+    source: str = ""
+    checked: list[str] = field(default_factory=list)
+    sources: list[InstallSource] = field(default_factory=list)
+    config_created: bool = False
+    config_error: str = ""
+
+    def checked_text(self) -> str:
+        if not self.checked:
+            return "реестр, ярлыки меню Пуск, Program Files и фиксированные диски"
+        return "; ".join(self.checked)
 
 
 @dataclass(frozen=True)
@@ -693,8 +731,354 @@ def is_admin() -> bool:
 
 
 def is_equalizerapo_installed(program_dir: Path | None = None) -> bool:
-    base = Path(program_dir) if program_dir is not None else DEFAULT_PROGRAM_DIR
-    return (base / "config" / "config.txt").is_file() or (base / "Editor.exe").is_file()
+    if program_dir is not None:
+        base = Path(program_dir)
+        return (base / "Editor.exe").is_file() or (base / "config" / "config.txt").is_file()
+    return find_equalizerapo_install(create_config=True).program_dir is not None
+
+
+def _inspect_install_dir(kind: str, origin: str, path: Path) -> InstallSource:
+    path_obj = Path(path)
+    exists = False
+    has_editor = False
+    has_config = False
+    has_dll = False
+    try:
+        exists = path_obj.is_dir()
+    except OSError:
+        exists = False
+    if exists:
+        try:
+            has_editor = (path_obj / "Editor.exe").is_file()
+        except OSError:
+            has_editor = False
+        try:
+            has_config = (path_obj / "config" / "config.txt").is_file()
+        except OSError:
+            has_config = False
+        try:
+            has_dll = (path_obj / "EqualizerAPO.dll").is_file()
+        except OSError:
+            has_dll = False
+    return InstallSource(
+        kind=kind,
+        origin=origin,
+        path=str(path_obj),
+        exists=exists,
+        has_editor=has_editor,
+        has_config=has_config,
+        has_dll=has_dll,
+    )
+
+
+def _registry_install_keys(registry: RegistryBackend) -> list[str]:
+    keys = list(REGISTRY_INSTALL_KEYS)
+    for base in UNINSTALL_BASE_KEYS:
+        try:
+            subkeys = registry.enum_subkeys(base)
+        except Exception:
+            continue
+        for subkey in subkeys:
+            if "equalizer" in subkey.lower():
+                key = base.rstrip("\\") + "\\" + subkey
+                if key not in keys:
+                    keys.append(key)
+    return keys
+
+
+def _extract_path_from_registry_value(value: Any, value_name: str = "") -> Path | None:
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if raw.startswith('"'):
+        end = raw.find('"', 1)
+        candidate = raw[1:end] if end > 1 else raw.strip('"')
+    else:
+        candidate = raw
+        match = re.match(
+            r"^([A-Za-z]:[\\/].*?\.(?:exe|dll|txt))(?:\s+.*)?$",
+            candidate,
+            re.IGNORECASE,
+        )
+        if match:
+            candidate = match.group(1)
+    if "," in candidate and candidate.lower().rsplit(",", 1)[-1].strip().lstrip("-").isdigit():
+        candidate = candidate.rsplit(",", 1)[0]
+    candidate = candidate.strip().strip('"')
+    if not candidate:
+        return None
+    try:
+        candidate = os.path.expandvars(candidate)
+    except Exception:
+        pass
+    path = Path(candidate)
+    if not path.is_absolute():
+        return None
+    lower_name = path.name.lower()
+    suffix = path.suffix.lower()
+    if suffix == ".txt" or lower_name.endswith("config.txt"):
+        return path.parent.parent if path.parent.name.lower() == "config" else path.parent
+    if lower_name == "config":
+        return path.parent
+    if suffix in (".exe", ".dll", ".ico", ".url"):
+        return path.parent
+    if value_name.lower() == "configpath":
+        return path
+    return path
+
+
+def _read_lnk_target(path: Path) -> str:
+    try:
+        import win32com.client
+
+        shell = win32com.client.Dispatch("WScript.Shell")
+        shortcut = shell.CreateShortcut(str(path))
+        target = str(getattr(shortcut, "TargetPath", "") or "").strip()
+        if target:
+            return target
+    except Exception:
+        pass
+    try:
+        data = Path(path).read_bytes()
+        candidates: list[str] = []
+        for text in (
+            data.decode("utf-16le", errors="ignore"),
+            data.decode("latin-1", errors="ignore"),
+        ):
+            for match in re.finditer(
+                r"[A-Za-z]:\\[^\x00\r\n\"<>|?*]{1,240}?\.exe",
+                text,
+                re.IGNORECASE,
+            ):
+                candidates.append(match.group(0).strip())
+        for candidate in candidates:
+            try:
+                if Path(candidate).is_file():
+                    return candidate
+            except OSError:
+                continue
+        for candidate in candidates:
+            if "editor.exe" in candidate.lower():
+                return candidate
+        return candidates[0] if candidates else ""
+    except Exception:
+        return ""
+
+
+def _start_menu_roots() -> list[Path]:
+    roots: list[Path] = []
+    for env_key in ("ProgramData", "APPDATA"):
+        base = os.environ.get(env_key)
+        if not base:
+            continue
+        root = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
+def _fixed_drive_roots() -> list[Path]:
+    if sys.platform != "win32":
+        return []
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        mask = int(kernel32.GetLogicalDrives())
+        roots: list[Path] = []
+        for index in range(26):
+            if not (mask & (1 << index)):
+                continue
+            root = f"{chr(65 + index)}:\\"
+            if int(kernel32.GetDriveTypeW(root)) == 3:  # DRIVE_FIXED
+                roots.append(Path(root))
+        return roots
+    except Exception:
+        return []
+
+
+def ensure_equalizerapo_config(
+    program_dir: Path,
+    logger: Any = None,
+) -> tuple[Path, bool, str]:
+    config_path = Path(program_dir) / "config" / "config.txt"
+    if config_path.is_file():
+        return config_path, False, ""
+    try:
+        if not (Path(program_dir) / "Editor.exe").is_file():
+            return config_path, False, ""
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        if not config_path.exists():
+            _write_text_atomic(config_path, "")
+            _log_to(logger, "info", "Создан пустой config.txt EqualizerAPO: %s", config_path)
+            return config_path, True, ""
+    except Exception as exc:
+        _log_to(logger, "warning", "Не удалось создать config.txt EqualizerAPO: %s", exc)
+        return config_path, False, str(exc)
+    return config_path, False, ""
+
+
+def find_equalizerapo_install(
+    *,
+    registry: RegistryBackend | None = None,
+    shortcut_roots: list[Path] | None = None,
+    shortcut_reader: Callable[[Path], str] | None = None,
+    drives: list[Path] | None = None,
+    program_files_dirs: list[Path] | None = None,
+    create_config: bool = True,
+    logger: Any = None,
+) -> InstallDiscovery:
+    backend = registry if registry is not None else WinRegistryBackend()
+    reader = shortcut_reader or _read_lnk_target
+    discovery = InstallDiscovery()
+
+    def add_source(kind: str, origin: str, path: Path) -> InstallSource:
+        source = _inspect_install_dir(kind, origin, path)
+        discovery.sources.append(source)
+        return source
+
+    for key in _registry_install_keys(backend):
+        discovery.checked.append(f"реестр HKLM\\{key}")
+        try:
+            if not backend.key_exists(key):
+                continue
+            for value_name in (
+                "InstallPath",
+                "InstallLocation",
+                "InstallDir",
+                "ConfigPath",
+                "UninstallString",
+                "DisplayIcon",
+                "EditorPath",
+            ):
+                if not backend.value_exists(key, value_name):
+                    continue
+                value, _value_type = backend.get_value(key, value_name)
+                path = _extract_path_from_registry_value(value, value_name)
+                if path is not None:
+                    add_source("реестр", f"HKLM\\{key} :: {value_name} = {value}", path)
+        except Exception as exc:
+            discovery.checked.append(f"реестр HKLM\\{key}: ошибка {exc}")
+
+    roots = shortcut_roots if shortcut_roots is not None else _start_menu_roots()
+    for root in roots:
+        root = Path(root)
+        discovery.checked.append(f"ярлыки: {root}")
+        try:
+            if not root.is_dir():
+                continue
+            matches = [
+                item
+                for item in sorted(root.iterdir(), key=lambda p: p.name.lower())
+                if "equalizer apo" in item.name.lower()
+            ]
+        except Exception as exc:
+            discovery.checked.append(f"ярлыки {root}: ошибка {exc}")
+            continue
+        for item in matches:
+            lnk_files: list[Path] = []
+            try:
+                if item.is_dir():
+                    lnk_files = [
+                        sub
+                        for sub in sorted(item.iterdir(), key=lambda p: p.name.lower())
+                        if sub.is_file() and sub.suffix.lower() == ".lnk"
+                    ]
+                elif item.is_file() and item.suffix.lower() == ".lnk":
+                    lnk_files = [item]
+            except Exception as exc:
+                discovery.checked.append(f"ярлык {item}: ошибка {exc}")
+                continue
+            for lnk in lnk_files:
+                try:
+                    target = reader(lnk)
+                except Exception as exc:
+                    discovery.checked.append(f"ярлык {lnk}: ошибка {exc}")
+                    continue
+                target_text = str(target or "").strip().strip('"')
+                if not target_text:
+                    discovery.checked.append(f"ярлык {lnk}: цель не определена")
+                    continue
+                target_path = Path(target_text)
+                if target_path.suffix.lower() in (".exe", ".dll", ".ico"):
+                    program_dir = target_path.parent
+                else:
+                    program_dir = target_path
+                add_source("ярлык", f"{lnk} -> {target_text}", program_dir)
+
+    typical_dirs: list[Path] = []
+    if program_files_dirs is not None:
+        for base in program_files_dirs:
+            typical_dirs.append(Path(base) / "EqualizerAPO")
+    else:
+        for env_name in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+            value = os.environ.get(env_name)
+            if value:
+                typical_dirs.append(Path(value) / "EqualizerAPO")
+        typical_dirs.append(Path(r"C:\Program Files\EqualizerAPO"))
+        typical_dirs.append(Path(r"C:\Program Files (x86)\EqualizerAPO"))
+    seen_typical: set[str] = set()
+    for path in typical_dirs:
+        key = str(path).lower()
+        if key in seen_typical:
+            continue
+        seen_typical.add(key)
+        discovery.checked.append(f"поиск: {path}")
+        add_source("поиск", f"типовая папка {path}", path)
+
+    drive_roots = [Path(drive) for drive in drives] if drives is not None else _fixed_drive_roots()
+    search_seen: set[str] = set()
+    for root in drive_roots:
+        discovery.checked.append(
+            f"поиск на диске {root} (типовые папки и верхний уровень)"
+        )
+        candidate_dirs: list[Path] = []
+        for folder_name in ("Program Files", "Program Files (x86)"):
+            base = root / folder_name
+            candidate_dirs.append(base / "EqualizerAPO")
+            try:
+                if base.is_dir():
+                    candidate_dirs.extend(
+                        child for child in base.iterdir() if child.is_dir()
+                    )
+            except OSError:
+                pass
+        candidate_dirs.append(root / "EqualizerAPO")
+        try:
+            if root.is_dir():
+                candidate_dirs.extend(child for child in root.iterdir() if child.is_dir())
+        except OSError:
+            pass
+        for candidate in candidate_dirs:
+            key = str(candidate).lower()
+            if key in search_seen:
+                continue
+            search_seen.add(key)
+            source = _inspect_install_dir(
+                "поиск", f"поиск на диске {root}: {candidate}", candidate
+            )
+            if source.exists and (source.has_editor or source.has_config or source.has_dll):
+                discovery.sources.append(source)
+
+    chosen: InstallSource | None = None
+    for source in discovery.sources:
+        if source.exists and (source.has_editor or source.has_config):
+            chosen = source
+            break
+    if chosen is None:
+        return discovery
+
+    program_dir = Path(chosen.path)
+    config_path = program_dir / "config" / "config.txt"
+    discovery.program_dir = program_dir
+    discovery.config_path = config_path
+    discovery.source = chosen.origin
+    if create_config and chosen.has_editor and not config_path.is_file():
+        config_path, created, error = ensure_equalizerapo_config(program_dir, logger)
+        discovery.config_path = config_path
+        discovery.config_created = created
+        discovery.config_error = error
+    return discovery
 
 
 def programdata_slotar_dir() -> Path:
@@ -875,7 +1259,6 @@ def find_device_selector_pids(
             entries = iterator()
         except Exception:
             return []
-    base_parent = Path(program_dir).resolve() if program_dir is not None else None
     pids: list[int] = []
     for entry in entries:
         try:
@@ -899,20 +1282,16 @@ def find_device_selector_pids(
             created = float(info.get("create_time") or 0.0)
             if started_after and created and created < started_after - 1.0:
                 continue
-            exe = str(info.get("exe") or "")
-            if base_parent is not None and exe:
-                try:
-                    if Path(exe).resolve().parent != base_parent:
-                        continue
-                except OSError:
-                    pass
             pids.append(pid)
         except Exception:
             continue
     return sorted(set(pids))
 
 
-def close_device_selector_windows(pid: int) -> bool:
+def close_device_selector_windows(
+    pid: int | None = None,
+    title_substrings: tuple[str, ...] = (),
+) -> bool:
     if sys.platform != "win32":
         return False
     try:
@@ -925,6 +1304,8 @@ def close_device_selector_windows(pid: int) -> bool:
             ctypes.POINTER(ctypes.c_uint32),
         ]
         user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
         user32.PostMessageW.argtypes = [
             ctypes.c_void_p,
             ctypes.c_uint32,
@@ -933,11 +1314,19 @@ def close_device_selector_windows(pid: int) -> bool:
         ]
         user32.PostMessageW.restype = ctypes.c_bool
         found = {"value": False}
+        target_pid = int(pid) if pid is not None and int(pid) > 0 else 0
+        lowered_titles = tuple(item.lower() for item in title_substrings if item)
 
         def callback(hwnd: Any, _lparam: Any) -> bool:
             process_id = ctypes.c_uint32()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
-            if process_id.value == int(pid):
+            matched = bool(target_pid and process_id.value == target_pid)
+            if not matched and lowered_titles:
+                buffer = ctypes.create_unicode_buffer(512)
+                user32.GetWindowTextW(hwnd, buffer, 512)
+                title = buffer.value.lower()
+                matched = any(fragment in title for fragment in lowered_titles)
+            if matched:
                 user32.PostMessageW(hwnd, 0x0010, None, None)  # WM_CLOSE
                 found["value"] = True
             return True
@@ -946,6 +1335,10 @@ def close_device_selector_windows(pid: int) -> bool:
         return bool(found["value"])
     except Exception:
         return False
+
+
+def close_installer_title_windows() -> bool:
+    return close_device_selector_windows(None, INSTALLER_HELPER_WINDOW_TITLES)
 
 
 def terminate_device_selector_process(pid: int) -> bool:
@@ -991,6 +1384,7 @@ def run_installer_silent(
     find_device_selector: Callable[..., list[int]] = find_device_selector_pids,
     close_device_selector: Callable[[int], Any] = close_device_selector_windows,
     force_close_device_selector: Callable[[int], Any] = terminate_device_selector_process,
+    close_title_windows: Callable[[], Any] = close_installer_title_windows,
     program_dir: str | Path | None = None,
     poll_interval: float = 0.2,
     close_grace: float = 1.5,
@@ -998,13 +1392,14 @@ def run_installer_silent(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
-    """Запускает установщик с /S и автоматически убирает окно DeviceSelector.exe.
+    """Запускает установщик с /S и автоматически убирает окна DeviceSelector и Testing APO.
 
     В NSIS-скрипте EqualizerAPO 1.4.2 нет ключа, отключающего DeviceSelector.exe /i
     при /S. Установка файлов и regsvr32 выполняются до запуска DeviceSelector,
     а его ненулевой код возврата лишь выставляет флаг перезагрузки, не отменяя
-    установку. Поэтому окно закрывается через WM_CLOSE, а при появлении модальных
-    окон /i через close_grace процесс принудительно завершается.
+    установку. Поэтому все окна DeviceSelector/Testing APO закрываются через WM_CLOSE
+    на протяжении всей установки, а при появлении модальных окон процесс helper
+    принудительно завершается после close_grace.
     """
     installer = Path(installer_path)
     if not installer.is_file() or installer.stat().st_size <= 0:
@@ -1035,14 +1430,18 @@ def run_installer_silent(
                     pids = []
             except Exception:
                 pids = []
+            try:
+                close_title_windows()
+            except Exception:
+                pass
             for pid in pids:
                 if pid not in seen:
                     seen[pid] = now
-                    try:
-                        close_device_selector(pid)
-                    except Exception:
-                        pass
-                elif pid not in forced and now - seen[pid] >= close_grace:
+                try:
+                    close_device_selector(pid)
+                except Exception:
+                    pass
+                if pid not in forced and now - seen[pid] >= close_grace:
                     try:
                         force_close_device_selector(pid)
                     except Exception:
@@ -1057,6 +1456,10 @@ def run_installer_silent(
                         except Exception:
                             pass
                         forced.add(pid)
+                try:
+                    close_title_windows()
+                except Exception:
+                    pass
                 break
             if now - started >= timeout:
                 try:
@@ -1584,10 +1987,24 @@ class EqualizerApoManager:
         service_restarter: Callable[[], bool] | None = None,
         logger: Any = None,
     ) -> None:
-        self.program_dir = Path(program_dir) if program_dir is not None else DEFAULT_PROGRAM_DIR
-        self.config_path = (
-            Path(config_path) if config_path is not None else self.program_dir / "config" / "config.txt"
+        explicit_program_dir = Path(program_dir) if program_dir is not None else None
+        explicit_config_path = Path(config_path) if config_path is not None else None
+        if explicit_program_dir is None and explicit_config_path is not None:
+            explicit_program_dir = explicit_config_path.parent.parent
+        self._explicit_program_dir: Path | None = explicit_program_dir
+        self._explicit_config_path: Path | None = explicit_config_path
+        self.program_dir: Path | None = explicit_program_dir
+        self.config_path: Path | None = (
+            explicit_config_path
+            if explicit_config_path is not None
+            else (
+                explicit_program_dir / "config" / "config.txt"
+                if explicit_program_dir is not None
+                else None
+            )
         )
+        self._cached_program_dir: Path | None = explicit_program_dir
+        self._discovery: InstallDiscovery | None = None
         self.dll_source = Path(dll_source) if dll_source is not None else resource(DLL_TARGET_NAME)
         self.data_dir = Path(data_dir_path) if data_dir_path is not None else data_dir()
         self.backup_path = self.data_dir / "equalizer_apo_backup.json"
@@ -1602,24 +2019,120 @@ class EqualizerApoManager:
         self.admin_check = admin_check or is_admin
         self.downloader = downloader or download_installer
         if installer_runner is None:
-            self.installer_runner = lambda path: run_installer_silent(
-                path, program_dir=self.program_dir
-            )
+            self.installer_runner = lambda path: run_installer_silent(path)
         else:
             self.installer_runner = installer_runner
         self.service_restarter = service_restarter or restart_audio_service
         self.logger = logger or get_logger("equalizer_apo")
 
     @property
-    def target_dll_path(self) -> Path:
+    def target_dll_path(self) -> Path | None:
+        if self.config_path is None:
+            return None
         return self.config_path.parent / DLL_TARGET_NAME
 
     @property
     def downloads_dir(self) -> Path:
         return self.data_dir / "downloads"
 
+    def _checked_summary(self) -> str:
+        if self._discovery is not None and self._discovery.checked:
+            return self._discovery.checked_text()
+        if self._explicit_program_dir is not None:
+            return f"заданный путь {self._explicit_program_dir}"
+        return "реестр, ярлыки меню Пуск, Program Files и фиксированные диски"
+
+    def _not_found_message(self) -> str:
+        return f"EqualizerAPO не найден. Проверены места: {self._checked_summary()}"
+
+    def _resolve_explicit(self, create_config: bool) -> bool:
+        program_dir = self._explicit_program_dir
+        if program_dir is None:
+            return False
+        config_path = self._explicit_config_path or program_dir / "config" / "config.txt"
+        self.program_dir = program_dir
+        self.config_path = config_path
+        self._cached_program_dir = program_dir
+        source = _inspect_install_dir("путь", "Явно заданный путь", program_dir)
+        config_created = False
+        config_error = ""
+        if create_config and source.has_editor and not config_path.is_file():
+            config_path, config_created, config_error = ensure_equalizerapo_config(
+                program_dir, self.logger
+            )
+            self.config_path = config_path
+            source = _inspect_install_dir("путь", "Явно заданный путь", program_dir)
+        installed = source.has_editor or config_path.is_file() or source.has_config
+        self._discovery = InstallDiscovery(
+            program_dir=program_dir if installed else None,
+            config_path=config_path if installed else None,
+            source="Явно заданный путь",
+            checked=[f"путь: {program_dir}"],
+            sources=[source],
+            config_created=config_created,
+            config_error=config_error,
+        )
+        return installed
+
+    def resolve_install(self, *, refresh: bool = False, create_config: bool = True) -> bool:
+        """Находит реальный путь EqualizerAPO и обновляет program_dir/config_path."""
+        if self._explicit_program_dir is not None:
+            return self._resolve_explicit(create_config)
+        if not refresh and self._cached_program_dir is not None:
+            cached = self._cached_program_dir
+            config_path = cached / "config" / "config.txt"
+            if cached.is_dir() and (
+                (cached / "Editor.exe").is_file() or config_path.is_file()
+            ):
+                self.program_dir = cached
+                self.config_path = config_path
+                if create_config and (cached / "Editor.exe").is_file() and not config_path.is_file():
+                    config_path, created, error = ensure_equalizerapo_config(
+                        cached, self.logger
+                    )
+                    self.config_path = config_path
+                    if self._discovery is not None:
+                        self._discovery.config_path = config_path
+                        self._discovery.config_created = created
+                        self._discovery.config_error = error
+                return True
+            self._cached_program_dir = None
+        discovery = find_equalizerapo_install(
+            registry=self.registry,
+            create_config=create_config,
+            logger=self.logger,
+        )
+        self._discovery = discovery
+        if discovery.program_dir is not None:
+            self.program_dir = discovery.program_dir
+            self.config_path = (
+                discovery.config_path
+                or discovery.program_dir / "config" / "config.txt"
+            )
+            self._cached_program_dir = discovery.program_dir
+            self._log(
+                "info",
+                "EqualizerAPO найден: %s (источник: %s)",
+                self.program_dir,
+                discovery.source,
+            )
+            if discovery.config_created:
+                self._log("info", "Создан пустой config.txt: %s", self.config_path)
+            if discovery.config_error:
+                self._log(
+                    "warning",
+                    "Не удалось создать config.txt EqualizerAPO: %s",
+                    discovery.config_error,
+                )
+            return self.config_path.is_file() or (self.program_dir / "Editor.exe").is_file()
+        self.program_dir = None
+        self.config_path = None
+        self._cached_program_dir = None
+        self._log("warning", self._not_found_message())
+        return False
+
     def is_installed(self) -> bool:
-        return self.config_path.is_file() or (self.program_dir / "Editor.exe").is_file()
+        return self.resolve_install(create_config=True)
 
     def list_devices(self) -> list[CaptureDevice]:
         return list_capture_devices(self.registry)
@@ -1802,7 +2315,7 @@ class EqualizerApoManager:
                 configured=False,
                 device_guid=guid,
                 device_name=name,
-                message="EqualizerAPO не установлен",
+                message="EqualizerAPO не найден",
             )
         configured = False
         if guid:
@@ -1835,28 +2348,40 @@ class EqualizerApoManager:
     def check_setup(self, device_guid: str, device_name: str = "") -> SetupReport:
         endpoint = normalize_guid(device_guid)
         checks: list[SetupCheck] = []
-
-        config_exists = self.config_path.is_file()
-        editor_exists = (self.program_dir / "Editor.exe").is_file()
+        installed = self.resolve_install(create_config=True)
+        config_exists = bool(self.config_path is not None and self.config_path.is_file())
+        editor_exists = bool(
+            self.program_dir is not None and (self.program_dir / "Editor.exe").is_file()
+        )
+        if installed:
+            install_detail = (
+                f"config.txt: {'есть' if config_exists else 'нет'}, "
+                f"Editor.exe: {'есть' if editor_exists else 'нет'}"
+            )
+        else:
+            install_detail = (
+                f"EqualizerAPO не найден; проверены: {self._checked_summary()}"
+            )
         checks.append(
             SetupCheck(
                 title="EqualizerAPO установлен",
-                ok=config_exists and editor_exists,
-                detail=(
-                    f"config.txt: {'есть' if config_exists else 'нет'}, "
-                    f"Editor.exe: {'есть' if editor_exists else 'нет'}"
-                ),
+                ok=installed and config_exists and editor_exists,
+                detail=install_detail,
             )
         )
 
         dll_exists = False
-        dll_detail = f"не найден: {self.target_dll_path}"
-        try:
-            dll_exists = self.target_dll_path.is_file() and self.target_dll_path.stat().st_size > 0
-            if dll_exists:
-                dll_detail = f"{self.target_dll_path} ({self.target_dll_path.stat().st_size} байт)"
-        except OSError as exc:
-            dll_detail = f"ошибка доступа: {exc}"
+        target_dll = self.target_dll_path
+        if target_dll is None:
+            dll_detail = "EqualizerAPO не найден"
+        else:
+            dll_detail = f"не найден: {target_dll}"
+            try:
+                dll_exists = target_dll.is_file() and target_dll.stat().st_size > 0
+                if dll_exists:
+                    dll_detail = f"{target_dll} ({target_dll.stat().st_size} байт)"
+            except OSError as exc:
+                dll_detail = f"ошибка доступа: {exc}"
         checks.append(
             SetupCheck(
                 title="SlotarMicMixer.dll в config",
@@ -1866,16 +2391,19 @@ class EqualizerApoManager:
         )
 
         block_ok = False
-        try:
-            text = _read_text_exact(self.config_path)
-            block_ok = _contains_slotar_block(text, endpoint)
-            block_detail = (
-                f"блок Device: {endpoint} и VSTPlugin найден"
-                if block_ok
-                else f"блок для {endpoint} не найден в config.txt"
-            )
-        except Exception as exc:
-            block_detail = f"ошибка чтения config.txt: {exc}"
+        if self.config_path is None:
+            block_detail = "EqualizerAPO не найден"
+        else:
+            try:
+                text = _read_text_exact(self.config_path)
+                block_ok = _contains_slotar_block(text, endpoint)
+                block_detail = (
+                    f"блок Device: {endpoint} и VSTPlugin найден"
+                    if block_ok
+                    else f"блок для {endpoint} не найден в config.txt"
+                )
+            except Exception as exc:
+                block_detail = f"ошибка чтения config.txt: {exc}"
         checks.append(
             SetupCheck(
                 title="Блок Device/VSTPlugin в config.txt",
@@ -1977,9 +2505,7 @@ class EqualizerApoManager:
             device.display_name,
         )
         if not self.is_installed():
-            raise EqualizerApoError(
-                "EqualizerAPO не установлен. Сначала нажмите «Настроить саундпад в микрофон»."
-            )
+            raise EqualizerApoError(self._not_found_message())
         return self.configure(device)
 
     def _diagnostics_report_text(
@@ -2017,6 +2543,9 @@ class EqualizerApoManager:
             ("Исходная DLL Slotar", self.dll_source),
         ):
             try:
+                if path is None:
+                    lines.append(f"{label}: [EqualizerAPO не найден]")
+                    continue
                 if path.is_file():
                     size = path.stat().st_size
                     sha = _sha256_file(path)
@@ -2039,13 +2568,56 @@ class EqualizerApoManager:
             lines.append(f"Имя: {device_name or '(не указано)'}")
         lines.append("")
 
+        lines.append("== Поиск EqualizerAPO ==")
+        discovery = self._discovery
+        if self.program_dir is not None:
+            editor_ok = (self.program_dir / "Editor.exe").is_file()
+            config_ok = bool(self.config_path is not None and self.config_path.is_file())
+            dll_ok = (self.program_dir / "EqualizerAPO.dll").is_file()
+            lines.append(f"Использованный путь: {self.program_dir}")
+            lines.append(f"Источник: {discovery.source if discovery else 'кэш/заданный путь'}")
+            lines.append(
+                "Компоненты: "
+                f"Editor.exe={'есть' if editor_ok else 'нет'}, "
+                f"config.txt={'есть' if config_ok else 'нет'}, "
+                f"EqualizerAPO.dll={'есть' if dll_ok else 'нет'}"
+            )
+        else:
+            lines.append("Использованный путь: [EqualizerAPO не найден]")
+        if discovery is not None:
+            lines.append("Проверенные места:")
+            for place in discovery.checked:
+                lines.append(f"  - {place}")
+            if discovery.sources:
+                lines.append("Найденные пути-кандидаты:")
+                for source in discovery.sources:
+                    lines.append(
+                        f"  - [{source.kind}] {source.path} "
+                        f"(exists={source.exists}, Editor.exe={source.has_editor}, "
+                        f"config.txt={source.has_config}, EqualizerAPO.dll={source.has_dll}); "
+                        f"{source.origin}"
+                    )
+        lines.append("")
+
+        lines.append("== Ключи установки EqualizerAPO в реестре ==")
+        try:
+            for key in _registry_install_keys(self.registry):
+                lines.append(_dump_registry_key(self.registry, key))
+                lines.append("")
+        except Exception as exc:
+            lines.append(f"[ошибка чтения ключей установки: {exc}]")
+        lines.append("")
+
         lines.append("== Конфигурация EqualizerAPO ==")
         try:
-            lines.append(f"Путь: {self.config_path}")
-            if self.config_path.is_file():
-                lines.append(_read_text_exact(self.config_path).rstrip("\n"))
+            if self.config_path is None:
+                lines.append("[EqualizerAPO не найден]")
             else:
-                lines.append("[config.txt не найден]")
+                lines.append(f"Путь: {self.config_path}")
+                if self.config_path.is_file():
+                    lines.append(_read_text_exact(self.config_path).rstrip("\n"))
+                else:
+                    lines.append("[config.txt не найден]")
         except Exception as exc:
             lines.append(f"[ошибка чтения config.txt: {exc}]")
         lines.append("")
@@ -2113,6 +2685,7 @@ class EqualizerApoManager:
         runner: Callable[..., Any] | None = None,
         process_iter: Callable[..., Any] | None = None,
     ) -> Path:
+        self.resolve_install(create_config=False)
         directory = Path(output_dir) if output_dir is not None else self.data_dir / "diagnostics"
         try:
             directory.mkdir(parents=True, exist_ok=True)
@@ -2209,8 +2782,9 @@ class EqualizerApoManager:
 
         self.prepare_plugin_log_session(rotate=True)
         reboot_required = False
-        if not self.is_installed():
-            self._log("info", "EqualizerAPO не установлен, скачивание установщика")
+        installed = self.resolve_install(create_config=True)
+        if not installed:
+            self._log("info", "EqualizerAPO не найден, скачивание установщика")
             try:
                 installer = Path(self.downloader(self.downloads_dir))
             except EqualizerApoError:
@@ -2230,23 +2804,36 @@ class EqualizerApoManager:
                 raise EqualizerApoError(
                     f"Не удалось установить EqualizerAPO: {exc}"
                 ) from exc
-            if not self.config_path.is_file():
+            if not self.resolve_install(refresh=True, create_config=True):
                 raise EqualizerApoError(
-                    "EqualizerAPO установлен, но config.txt не найден. "
-                    "Проверьте установку EqualizerAPO и повторите попытку."
+                    f"{self._not_found_message()}. "
+                    "После установки Editor.exe и config.txt не найдены."
                 )
             reboot_required = True
 
+        if not self.resolve_install(refresh=False, create_config=True):
+            raise EqualizerApoError(self._not_found_message())
+        config_path = self.config_path
+        program_dir = self.program_dir
+        target_dll = self.target_dll_path
+        if config_path is None or program_dir is None or target_dll is None:
+            raise EqualizerApoError(self._not_found_message())
+        if not (program_dir / "Editor.exe").is_file() or not config_path.is_file():
+            raise EqualizerApoError(
+                f"EqualizerAPO установлен, но Editor.exe/config.txt не найдены в {program_dir}. "
+                f"Проверены места: {self._checked_summary()}"
+            )
+        self._log("info", "Используется путь EqualizerAPO: %s", program_dir)
+
         config_original: bytes | None = None
         config_text = ""
-        if self.config_path.is_file():
+        if config_path.is_file():
             try:
-                config_original = self.config_path.read_bytes()
+                config_original = config_path.read_bytes()
             except OSError as exc:
                 raise EqualizerApoError(f"Не удалось прочитать config.txt: {exc}") from exc
-            config_text = _read_text_exact(self.config_path)
+            config_text = _read_text_exact(config_path)
 
-        target_dll = self.target_dll_path
         dll_original: bytes | None = None
         if target_dll.is_file():
             try:
@@ -2267,14 +2854,14 @@ class EqualizerApoManager:
             dll_written = True
 
             self._log("info", "Обновление config.txt: блок Device %s", endpoint)
-            _write_text_atomic(self.config_path, new_config)
+            _write_text_atomic(config_path, new_config)
             config_written = True
 
             self._log("info", "Привязка EqualizerAPO к устройству %s", endpoint)
             self._bind_registry(endpoint)
             registry_changed = True
 
-            if not _contains_slotar_block(_read_text_exact(self.config_path), endpoint):
+            if not _contains_slotar_block(_read_text_exact(config_path), endpoint):
                 raise EqualizerApoError("Блок Slotar не найден в config.txt после записи")
         except Exception as exc:
             self._log("error", "Ошибка настройки EqualizerAPO: %s", exc)
@@ -2286,9 +2873,9 @@ class EqualizerApoManager:
             if config_written:
                 try:
                     if config_original is None:
-                        self.config_path.unlink(missing_ok=True)
+                        config_path.unlink(missing_ok=True)
                     else:
-                        _write_bytes_atomic(self.config_path, config_original)
+                        _write_bytes_atomic(config_path, config_original)
                 except Exception:
                     self._log("error", "Не удалось откатить config.txt")
             if dll_written:
@@ -2349,11 +2936,13 @@ class EqualizerApoManager:
     def disconnect(self, device_guid: str | None = None) -> DisconnectResult:
         self._log("info", "Отключение саундпада из микрофона")
         self._require_admin()
+        self.resolve_install(create_config=False)
+        config_path = self.config_path
         config_original: bytes | None = None
         config_text = ""
-        if self.config_path.is_file():
-            config_original = self.config_path.read_bytes()
-            config_text = _read_text_exact(self.config_path)
+        if config_path is not None and config_path.is_file():
+            config_original = config_path.read_bytes()
+            config_text = _read_text_exact(config_path)
         target_guid = normalize_guid(device_guid) if device_guid else None
         new_config, removed = remove_device_block(
             config_text, target_guid, all_devices=target_guid is None
@@ -2367,14 +2956,16 @@ class EqualizerApoManager:
             for candidate in find_slotar_block_guids(config_text):
                 if candidate not in guids_to_restore:
                     guids_to_restore.append(candidate)
+        if config_path is None and not backup_devices and not guids_to_restore:
+            raise EqualizerApoError(self._not_found_message())
         current_snapshots = {
             guid: self._snapshot_endpoint(guid) for guid in guids_to_restore
         }
         config_written = False
         registry_restored = False
         try:
-            if self.config_path.is_file() or new_config:
-                _write_text_atomic(self.config_path, new_config)
+            if config_path is not None and (config_path.is_file() or new_config):
+                _write_text_atomic(config_path, new_config)
                 config_written = True
             for guid in guids_to_restore:
                 snapshot = backup_devices.get(guid)
@@ -2398,12 +2989,12 @@ class EqualizerApoManager:
                         self._restore_endpoint(guid, snapshot)
                     except Exception:
                         pass
-            if config_written:
+            if config_written and config_path is not None:
                 try:
                     if config_original is None:
-                        self.config_path.unlink(missing_ok=True)
+                        config_path.unlink(missing_ok=True)
                     else:
-                        _write_bytes_atomic(self.config_path, config_original)
+                        _write_bytes_atomic(config_path, config_original)
                 except Exception:
                     pass
             raise EqualizerApoError(f"Не удалось отключить саундпад из микрофона: {exc}") from exc
