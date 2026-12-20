@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QApplication,
     QDialog,
     QFrame,
     QGraphicsOpacityEffect,
@@ -38,6 +39,85 @@ from ui.theme_manager import init_fonts, repolish
 
 def blend(color_a: str, color_b: str, amount: float) -> QColor:
     return QColor(mix(color_a, color_b, amount))
+
+
+def transitions_enabled() -> bool:
+    """Главный переключатель плавных переходов (устанавливается главным окном)."""
+    try:
+        app = QApplication.instance()
+        if app is not None:
+            flag = app.property("slotar_transitions_enabled")
+            if flag is not None:
+                return bool(flag)
+    except Exception:
+        pass
+    return True
+
+
+def _finish_window_fade(window: QWidget) -> None:
+    try:
+        window.setWindowOpacity(1.0)
+    except Exception:
+        pass
+
+
+def fade_in_window(window: QWidget, duration: int = 150) -> None:
+    """Плавное появление отдельного окна/диалога (windowOpacity)."""
+    if window is None or not transitions_enabled():
+        return
+    try:
+        window.setWindowOpacity(0.0)
+        animation = QPropertyAnimation(window, b"windowOpacity", window)
+        animation.setDuration(int(duration))
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+        animation.finished.connect(lambda w=window: _finish_window_fade(w))
+        window._slotar_fade_anim = animation
+        animation.start()
+    except Exception:
+        try:
+            window.setWindowOpacity(1.0)
+        except Exception:
+            pass
+
+
+def fade_in_overlay(overlay: QWidget, duration: int = 140) -> None:
+    """Плавное появление оверлея внутри главного окна (без отдельного окна Windows)."""
+    if overlay is None or not transitions_enabled():
+        return
+    try:
+        previous = getattr(overlay, "_slotar_fade_anim", None)
+        if previous is not None:
+            try:
+                previous.stop()
+            except Exception:
+                pass
+        effect = QGraphicsOpacityEffect(overlay)
+        effect.setOpacity(0.0)
+        overlay.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", overlay)
+        animation.setDuration(int(duration))
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+
+        def finish(o: QWidget = overlay, a: QPropertyAnimation = animation) -> None:
+            try:
+                if getattr(o, "_slotar_fade_anim", None) is a:
+                    o.setGraphicsEffect(None)
+                    o._slotar_fade_anim = None
+            except Exception:
+                pass
+
+        animation.finished.connect(finish)
+        overlay._slotar_fade_anim = animation
+        animation.start()
+    except Exception:
+        try:
+            overlay.setGraphicsEffect(None)
+        except Exception:
+            pass
 
 
 def enable_dark_titlebar(widget: QWidget, dark: bool = True) -> None:
@@ -447,6 +527,7 @@ class ConfirmDialog(QDialog):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         enable_dark_titlebar(self, self._dark)
+        fade_in_window(self)
 
 
 def confirm(

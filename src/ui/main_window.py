@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSizeGrip,
     QStackedWidget,
     QSystemTrayIcon,
@@ -280,6 +281,13 @@ class MainWindow(QMainWindow):
         self._tab_bar.setVisible(False)
         self._body = body
 
+        # Подпись версии всегда в левом нижнем углу окна, на любой странице.
+        self._corner_version = QLabel(f"Version {__version__}", self._root)
+        self._corner_version.setObjectName("Caption")
+        self._corner_version.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._corner_version.setStyleSheet("background: transparent;")
+        self._corner_version.adjustSize()
+
         # ---------- Тосты и ручка изменения размера ----------
         self._toast = Toast(self._root)
         self._grip = QSizeGrip(self._root)
@@ -465,7 +473,8 @@ class MainWindow(QMainWindow):
             self._titlebar.set_back_visible(False)
             self._refresh_main_menu()
             return
-        if key not in self._open_tabs:
+        reopened = key not in self._open_tabs
+        if reopened:
             self._open_tabs.append(key)
         self._active_tab_key = key
         self._tab_bar.set_tabs(list(self._open_tabs), key, self._page_titles)
@@ -484,6 +493,18 @@ class MainWindow(QMainWindow):
             self.hub_page.show_home()
         elif page is self.main_menu_page:
             self._refresh_main_menu()
+        if reopened:
+            self._reset_page_scroll(page)
+
+    @staticmethod
+    def _reset_page_scroll(page: QWidget) -> None:
+        """При открытии заново закрытой вкладки страница показывается с самого верха."""
+        try:
+            for area in page.findChildren(QScrollArea):
+                area.verticalScrollBar().setValue(0)
+                area.horizontalScrollBar().setValue(0)
+        except Exception:
+            pass
 
     def _on_home_requested(self) -> None:
         self._open_page_by_key("main")
@@ -1072,20 +1093,52 @@ class MainWindow(QMainWindow):
         elif hotkey:
             self.show_toast(f"Не удалось назначить {hotkey}: {error}", "warning", 5200)
 
+    def _window_effects_active(self) -> bool:
+        try:
+            return bool(self.isVisible() and not self.isMinimized() and self.isActiveWindow())
+        except Exception:
+            return False
+
+    def _finish_page_animation(self, page: QWidget, animation: QPropertyAnimation | None = None) -> None:
+        try:
+            if getattr(self, "_transition_page", None) is page and (
+                animation is None or getattr(self, "_transition_anim", None) is animation
+            ):
+                page.setGraphicsEffect(None)
+                self._transition_page = None
+                self._transition_anim = None
+        except Exception:
+            pass
+
     def _animate_page(self, page: QWidget) -> None:
         if not (self._animations_enabled and self._transitions_enabled):
             return
+        if not self._window_effects_active():
+            return
         try:
+            old_anim = getattr(self, "_transition_anim", None)
+            old_page = getattr(self, "_transition_page", None)
+            if old_anim is not None:
+                try:
+                    old_anim.stop()
+                except Exception:
+                    pass
+            if old_page is not None and old_page is not page:
+                try:
+                    old_page.setGraphicsEffect(None)
+                except Exception:
+                    pass
             effect = QGraphicsOpacityEffect(page)
             effect.setOpacity(0.0)
             page.setGraphicsEffect(effect)
             animation = QPropertyAnimation(effect, b"opacity", self)
-            animation.setDuration(180)
+            animation.setDuration(160)
             animation.setStartValue(0.0)
             animation.setEndValue(1.0)
             animation.setEasingCurve(QEasingCurve.OutCubic)
-            animation.finished.connect(lambda p=page: p.setGraphicsEffect(None))
+            animation.finished.connect(lambda p=page, a=animation: self._finish_page_animation(p, a))
             self._transition_anim = animation
+            self._transition_page = page
             animation.start()
         except Exception:
             try:
@@ -1103,6 +1156,12 @@ class MainWindow(QMainWindow):
             intensity = 60
         self._animations_enabled = enabled
         self._transitions_enabled = enabled and bool(settings.get("animation_transitions", True))
+        try:
+            app = QApplication.instance()
+            if app is not None:
+                app.setProperty("slotar_transitions_enabled", bool(self._transitions_enabled))
+        except Exception:
+            pass
         if not hasattr(self, "_bg_effects") or not hasattr(self, "_overlay_effects"):
             return
         self._bg_effects.set_theme(self.theme)
@@ -1114,7 +1173,7 @@ class MainWindow(QMainWindow):
             bool(settings.get("animation_garland", False)),
             intensity,
         )
-        visible = self.isVisible() and not self.isMinimized()
+        visible = self._window_effects_active()
         self._bg_effects.set_window_visible(visible)
         self._overlay_effects.set_window_visible(visible)
 
@@ -1123,6 +1182,15 @@ class MainWindow(QMainWindow):
             self._bg_effects.set_window_visible(visible)
         if hasattr(self, "_overlay_effects"):
             self._overlay_effects.set_window_visible(visible)
+        if not visible:
+            anim = getattr(self, "_transition_anim", None)
+            page = getattr(self, "_transition_page", None)
+            if anim is not None:
+                try:
+                    anim.stop()
+                except Exception:
+                    pass
+                self._finish_page_animation(page, anim)
 
     def _apply_tile_appearance(self) -> None:
         settings = self.config.settings()
@@ -1652,6 +1720,13 @@ class MainWindow(QMainWindow):
             self._overlay_effects.raise_()
         self._grip.move(max(0, rect.width() - self._grip.width() - 4), max(0, rect.height() - self._grip.height() - 4))
         self._grip.raise_()
+        if hasattr(self, "_corner_version"):
+            self._corner_version.adjustSize()
+            self._corner_version.move(
+                14,
+                max(0, rect.height() - self._corner_version.height() - 8),
+            )
+            self._corner_version.raise_()
         if self._toast.isVisible():
             self._toast._reposition()
             self._toast.raise_()
@@ -1720,13 +1795,16 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
-        if event.type() == QEvent.WindowStateChange:
+        etype = event.type()
+        if etype == QEvent.WindowStateChange:
             QTimer.singleShot(0, self._sync_maximized)
-            self._set_effects_visible(self.isVisible() and not self.isMinimized())
+            self._set_effects_visible(self._window_effects_active())
+        elif etype == QEvent.ActivationChange:
+            self._set_effects_visible(self._window_effects_active())
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self._set_effects_visible(not self.isMinimized())
+        self._set_effects_visible(self._window_effects_active())
         QTimer.singleShot(0, self._sync_maximized)
 
     def hideEvent(self, event) -> None:  # noqa: N802

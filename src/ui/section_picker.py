@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ui.pages.main_menu_page import SectionCard
+from ui.widgets import fade_in_overlay
 
 
 class SectionPickerOverlay(QWidget):
@@ -90,6 +91,7 @@ class SectionPickerOverlay(QWidget):
         self.raise_()
         self.setFocus(Qt.OtherFocusReason)
         QTimer.singleShot(0, self._center_panel)
+        fade_in_overlay(self)
 
     def _center_panel(self) -> None:
         self._panel.adjustSize()

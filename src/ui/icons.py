@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap
 from PySide6.QtWidgets import QLabel, QToolButton, QWidget
 
@@ -118,6 +118,48 @@ def glyph_pixmap(name: str, color: str, size: int = 18, dpr: float = 2.0) -> QPi
     painter.drawText(QRect(0, 0, int(round(size)), int(round(size))), int(Qt.AlignCenter), char)
     painter.end()
     return pm
+
+
+_DISCORD_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 127.14 96.36">'
+    '<path fill="{color}" d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83'
+    'A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09'
+    'C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25'
+    'a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0'
+    'c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1'
+    'A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07Z'
+    'M42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,46,53.89,53,48.84,65.69,42.45,65.69Z'
+    'm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,46,96.12,53,91.08,65.69,84.69,65.69Z"/>'
+    "</svg>"
+)
+
+
+def discord_pixmap(color: str = "#ffffff", size: int = 24, dpr: float = 2.0) -> QPixmap:
+    """Рисует логотип Discord заданного цвета (векторно, через QtSvg)."""
+    px = max(8, int(round(size * dpr)))
+    pm = QPixmap(px, px)
+    pm.fill(Qt.transparent)
+    pm.setDevicePixelRatio(dpr)
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+
+        renderer = QSvgRenderer(_DISCORD_SVG.format(color=color).encode("utf-8"))
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        aspect = 127.14 / 96.36
+        width = float(size)
+        height = width / aspect
+        if height > float(size):
+            height = float(size)
+            width = height * aspect
+        renderer.render(
+            painter,
+            QRectF((float(size) - width) / 2.0, (float(size) - height) / 2.0, width, height),
+        )
+        painter.end()
+        return pm
+    except Exception:
+        return glyph_pixmap("chat", color, size, dpr)
 
 
 def tone_color(theme: dict[str, Any] | None, tone: str) -> str:

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import themes as theme_lib
-from ui.widgets import ToggleSwitch, hline
+from ui.widgets import ToggleSwitch, fade_in_overlay, hline
 
 
 class QuickSettingsOverlay(QWidget):
@@ -164,6 +164,7 @@ class QuickSettingsOverlay(QWidget):
         self.raise_()
         self.setFocus(Qt.OtherFocusReason)
         QTimer.singleShot(0, self._center_panel)
+        fade_in_overlay(self)
 
     def _center_panel(self) -> None:
         self._panel.adjustSize()

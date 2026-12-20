@@ -30,7 +30,7 @@ from core.config import APP_CATEGORIES, default_process_for_path, prettify_name
 from core.themes import COLOR_KEYS, COLOR_LABELS, normalize_hex, normalize_theme, resolve_colors
 from ui.icons import SCENARIO_ICONS, IconButton, glyph_pixmap
 from ui.theme_preview import ThemePreview
-from ui.widgets import ToggleSwitch, enable_dark_titlebar
+from ui.widgets import ToggleSwitch, enable_dark_titlebar, fade_in_window
 
 
 class _BaseDialog(QDialog):
@@ -50,6 +50,7 @@ class _BaseDialog(QDialog):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         enable_dark_titlebar(self, self._dark)
+        fade_in_window(self)
 
     def show_error(self, text: str) -> None:
         self._error.setText(text)

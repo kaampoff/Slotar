@@ -647,5 +647,86 @@ class SoundpadPageTests(unittest.TestCase):
         self.assertTrue(audio.shutdown_called)
 
 
+@unittest.skipIf(QApplication is None, "PySide6 недоступен")
+class MainMenuPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_discord_corner_button_opens_server_and_page_has_no_version_footer(self):
+        from types import SimpleNamespace
+        from unittest import mock as _mock
+
+        from core.version import DISCORD_URL
+        import ui.pages.main_menu_page as mm
+
+        page = mm.MainMenuPage(SimpleNamespace(settings=lambda: {}))
+        self.assertTrue(hasattr(page, "discord_btn"))
+        self.assertEqual(page.discord_btn.accessibleName(), "Discord")
+        self.assertIn("Discord", page.discord_btn.toolTip())
+        self.assertFalse(page.discord_btn.icon().isNull())
+        self.assertFalse(hasattr(page, "_version_label"))
+        opened: list[str] = []
+        fake_desktop = SimpleNamespace(openUrl=lambda url: opened.append(url.toString()))
+        with _mock.patch.object(mm, "QDesktopServices", fake_desktop):
+            page.discord_btn.click()
+        self.assertEqual(opened, [DISCORD_URL])
+
+    def test_discord_labels_explain_the_button_and_open_invite(self):
+        from types import SimpleNamespace
+        from unittest import mock as _mock
+
+        from core.version import DISCORD_URL
+        import ui.pages.main_menu_page as mm
+
+        from PySide6.QtCore import Qt
+
+        page = mm.MainMenuPage(SimpleNamespace(settings=lambda: {}))
+        self.assertEqual(page.discord_title_label.text(), "Сообщество")
+        self.assertIn("Присоединяйся", page.discord_hint_label.text())
+        self.assertEqual(page.discord_title_label.cursor().shape(), Qt.PointingHandCursor)
+        opened: list[str] = []
+        fake_desktop = SimpleNamespace(openUrl=lambda url: opened.append(url.toString()))
+        with _mock.patch.object(mm, "QDesktopServices", fake_desktop):
+            page._open_discord()
+        self.assertEqual(opened, [DISCORD_URL])
+
+    def test_reset_page_scroll_returns_scroll_areas_to_top(self):
+        from PySide6.QtWidgets import QScrollArea, QWidget, QVBoxLayout
+
+        from ui.main_window import MainWindow
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        area = QScrollArea(page)
+        inner = QWidget()
+        inner.setMinimumHeight(2000)
+        area.setWidget(inner)
+        layout.addWidget(area)
+        page.resize(300, 200)
+        page.show()
+        self.app.processEvents()
+        bar = area.verticalScrollBar()
+        bar.setValue(400)
+        self.addCleanup(page.close)
+        MainWindow._reset_page_scroll(page)
+        self.assertEqual(bar.value(), 0)
+
+    def test_overlay_and_window_fade_respect_transition_switch(self):
+        from PySide6.QtWidgets import QWidget
+
+        from ui.widgets import fade_in_window, transitions_enabled
+
+        self.app.setProperty("slotar_transitions_enabled", False)
+        try:
+            self.assertFalse(transitions_enabled())
+            widget = QWidget()
+            fade_in_window(widget)
+            self.assertEqual(widget.windowOpacity(), 1.0)
+        finally:
+            self.app.setProperty("slotar_transitions_enabled", True)
+        self.assertTrue(transitions_enabled())
+
+
 if __name__ == "__main__":
     unittest.main()

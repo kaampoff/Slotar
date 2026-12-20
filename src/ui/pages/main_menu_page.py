@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (
 
 from core.icons import app_pixmap
 from core.themes import resolve_colors
-from core.version import __version__
-from ui.icons import glyph_pixmap
+from core.version import DISCORD_URL
+from ui.icons import discord_pixmap, glyph_pixmap
 from ui.theme_manager import init_fonts
 from ui.widgets import Pill
 
@@ -276,13 +276,12 @@ class MainMenuPage(QWidget):
         host.setObjectName("PageBody")
         scroll.setWidget(host)
         host_row = QHBoxLayout(host)
-        host_row.setContentsMargins(28, 18, 28, 14)
+        host_row.setContentsMargins(18, 14, 18, 36)
         host_row.setSpacing(0)
         content = QWidget(host)
         content.setObjectName("Transparent")
-        content.setMaximumWidth(1360)
         content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        host_row.addWidget(content, 1, Qt.AlignHCenter)
+        host_row.addWidget(content, 1)
         outer = QVBoxLayout(content)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(12)
@@ -315,6 +314,49 @@ class MainMenuPage(QWidget):
         ub.addWidget(later_btn)
         outer.addWidget(self._update_banner)
 
+        header_row = QHBoxLayout()
+        header_row.setSpacing(16)
+        self.discord_btn = QPushButton(host)
+        self.discord_btn.setObjectName("DiscordCorner")
+        self.discord_btn.setFixedSize(50, 50)
+        self.discord_btn.setCursor(Qt.PointingHandCursor)
+        self.discord_btn.setIcon(QIcon(discord_pixmap("#e6e9ff", 24, 2.0)))
+        self.discord_btn.setIconSize(QSize(24, 24))
+        self.discord_btn.setToolTip("Открыть Discord-сообщество Slotar")
+        self.discord_btn.setAccessibleName("Discord")
+        self.discord_btn.setStyleSheet(
+            "QPushButton#DiscordCorner {"
+            " background: rgba(88, 101, 242, 0.16);"
+            " border: 1px solid rgba(88, 101, 242, 0.55);"
+            " border-radius: 15px;"
+            " padding: 0px;"
+            "}"
+            "QPushButton#DiscordCorner:hover {"
+            " background: rgba(88, 101, 242, 0.42);"
+            " border-color: rgba(120, 132, 255, 0.95);"
+            "}"
+            "QPushButton#DiscordCorner:pressed {"
+            " background: rgba(88, 101, 242, 0.60);"
+            "}"
+        )
+        self.discord_btn.clicked.connect(self._open_discord)
+        header_row.addWidget(self.discord_btn, 0, Qt.AlignVCenter)
+        discord_text = QVBoxLayout()
+        discord_text.setSpacing(1)
+        self.discord_title_label = QLabel("Сообщество", host)
+        self.discord_title_label.setStyleSheet("font-size: 13px; font-weight: 700;")
+        self.discord_title_label.setCursor(Qt.PointingHandCursor)
+        self.discord_title_label.setToolTip("Открыть Discord-сообщество Slotar")
+        self.discord_title_label.installEventFilter(self)
+        discord_text.addWidget(self.discord_title_label)
+        self.discord_hint_label = QLabel("Присоединяйся к нам", host)
+        self.discord_hint_label.setObjectName("Small")
+        self.discord_hint_label.setCursor(Qt.PointingHandCursor)
+        self.discord_hint_label.setToolTip("Открыть Discord-сообщество Slotar")
+        self.discord_hint_label.installEventFilter(self)
+        discord_text.addWidget(self.discord_hint_label)
+        header_row.addLayout(discord_text)
+        header_row.addSpacing(14)
         header = QVBoxLayout()
         header.setSpacing(3)
         title = QLabel("Выбери раздел", host)
@@ -323,10 +365,11 @@ class MainMenuPage(QWidget):
         subtitle.setObjectName("Small")
         header.addWidget(title)
         header.addWidget(subtitle)
-        outer.addLayout(header)
+        header_row.addLayout(header, 1)
+        outer.addLayout(header_row)
 
         columns = QHBoxLayout()
-        columns.setSpacing(30)
+        columns.setSpacing(26)
         outer.addLayout(columns, 1)
 
         grid = QGridLayout()
@@ -357,15 +400,17 @@ class MainMenuPage(QWidget):
         columns.addLayout(side, 0)
         side_host = QWidget(host)
         side_host.setObjectName("Transparent")
-        side_host.setMinimumWidth(286)
-        side_host.setMaximumWidth(310)
+        side_host.setMinimumWidth(320)
+        side_host.setMaximumWidth(380)
+        side_host.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         side_col = QVBoxLayout(side_host)
         side_col.setContentsMargins(0, 0, 0, 0)
         side_col.setSpacing(16)
-        side.addWidget(side_host)
+        side.addWidget(side_host, 1)
 
         preset_panel = QFrame(side_host)
         preset_panel.setObjectName("Card")
+        preset_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         preset_layout = QVBoxLayout(preset_panel)
         preset_layout.setContentsMargins(14, 12, 14, 14)
         preset_layout.setSpacing(8)
@@ -379,10 +424,12 @@ class MainMenuPage(QWidget):
         self._scenarios_empty.setObjectName("Small")
         self._scenarios_empty.setWordWrap(True)
         preset_layout.addWidget(self._scenarios_empty)
-        side_col.addWidget(preset_panel)
+        preset_layout.addStretch(1)
+        side_col.addWidget(preset_panel, 1)
 
         popular_panel = QFrame(side_host)
         popular_panel.setObjectName("Card")
+        popular_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         popular_layout = QVBoxLayout(popular_panel)
         popular_layout.setContentsMargins(14, 12, 14, 14)
         popular_layout.setSpacing(8)
@@ -396,15 +443,21 @@ class MainMenuPage(QWidget):
         self._popular_empty.setObjectName("Small")
         self._popular_empty.setWordWrap(True)
         popular_layout.addWidget(self._popular_empty)
-        side_col.addWidget(popular_panel)
-        side_col.addStretch(1)
+        popular_layout.addStretch(1)
+        side_col.addWidget(popular_panel, 1)
 
-        footer = QHBoxLayout()
-        self._version_label = QLabel(f"Version {__version__}", host)
-        self._version_label.setObjectName("Caption")
-        footer.addWidget(self._version_label)
-        footer.addStretch(1)
-        outer.addLayout(footer)
+    def _open_discord(self) -> None:
+        try:
+            QDesktopServices.openUrl(QUrl(DISCORD_URL))
+        except Exception:
+            pass
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched in (getattr(self, "discord_title_label", None), getattr(self, "discord_hint_label", None)):
+            if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                self._open_discord()
+                return True
+        return super().eventFilter(watched, event)
 
     def show_update(self, info: dict[str, Any]) -> None:
         version = str(info.get("version") or "")

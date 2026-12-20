@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from audio.soundpad_mixer import GAIN_DB_PRESETS, format_db, nearest_db_preset
 from ui.hotkey_capture import HotkeyCaptureButton
-from ui.widgets import enable_dark_titlebar
+from ui.widgets import enable_dark_titlebar, fade_in_window
 
 CONTROL_HOTKEY_ACTIONS: tuple[tuple[str, str], ...] = (
     ("play", "Воспроизвести выбранный звук"),
@@ -72,6 +72,10 @@ class SoundpadSettingsDialog(QDialog):
         super().showEvent(event)
         try:
             enable_dark_titlebar(self, self._dark)
+        except Exception:
+            pass
+        try:
+            fade_in_window(self)
         except Exception:
             pass
 
