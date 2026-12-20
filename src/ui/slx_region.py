@@ -82,6 +82,7 @@ class SlxCaptureOverlay(QWidget):
         self._drag_start_widget = QPointF()
         self._drag_current_widget = QPointF()
         self._pen_points: list[QPointF] = []
+        self._pen_last_result: QPoint | None = None
         self._text_edit: QLineEdit | None = None
         self._text_pos: QPoint | None = None
         self._finished = False
@@ -205,10 +206,17 @@ class SlxCaptureOverlay(QWidget):
         wrect = self._selection_widget_rect()
         if result is None or result.isNull() or wrect.width() <= 0 or wrect.height() <= 0:
             return None
-        if not wrect.contains(widget_point):
+        if (
+            widget_point.x() < wrect.left() - 1.5
+            or widget_point.x() > wrect.right() + 1.5
+            or widget_point.y() < wrect.top() - 1.5
+            or widget_point.y() > wrect.bottom() + 1.5
+        ):
             return None
-        x = int(round((widget_point.x() - wrect.left()) * result.width() / wrect.width()))
-        y = int(round((widget_point.y() - wrect.top()) * result.height() / wrect.height()))
+        px = min(max(widget_point.x(), wrect.left()), wrect.right())
+        py = min(max(widget_point.y(), wrect.top()), wrect.bottom())
+        x = int(round((px - wrect.left()) * result.width() / wrect.width()))
+        y = int(round((py - wrect.top()) * result.height() / wrect.height()))
         return QPoint(
             max(0, min(result.width() - 1, x)),
             max(0, min(result.height() - 1, y)),
@@ -461,34 +469,61 @@ class SlxCaptureOverlay(QWidget):
         self._sync_toolbar()
         self._position_toolbar()
 
-    def _apply_pen(self, points: list[QPointF]) -> None:
+    def _pen_width(self) -> float:
+        if self._result is None:
+            return 4.0
+        return max(4.0, min(self._result.width(), self._result.height()) / 120.0)
+
+    def _apply_pen(self, points: list[QPointF], push_undo: bool = True) -> None:
         result = self._result
-        if result is None or len(points) < 2:
+        if result is None or not points:
             return
-        mapped: list[QPointF] = []
-        wrect = self._selection_widget_rect()
+        mapped: list[QPoint] = []
         for point in points:
-            clipped = QPointF(
-                max(wrect.left(), min(wrect.right(), point.x())),
-                max(wrect.top(), min(wrect.bottom(), point.y())),
-            )
-            local = self._result_point(clipped)
+            local = self._result_point(point)
             if local is not None:
-                mapped.append(QPointF(local))
-        if len(mapped) < 2:
+                mapped.append(local)
+        if not mapped:
             return
-        self._push_undo()
+        if push_undo:
+            self._push_undo()
+        painter = QPainter(result)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(QColor(self._color), self._pen_width(), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        if len(mapped) == 1:
+            painter.drawPoint(mapped[0])
+        else:
+            path = QPainterPath()
+            path.moveTo(QPointF(mapped[0]))
+            for point in mapped[1:]:
+                path.lineTo(QPointF(point))
+            painter.drawPath(path)
+        painter.end()
+        self.update()
+
+    def _draw_pen_step(self, start_widget: QPointF, end_widget: QPointF) -> None:
+        if self._result is None:
+            return
+        start = self._result_point(start_widget)
+        end = self._result_point(end_widget)
+        if start is None and end is None:
+            return
         painter = QPainter(self._result)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        path = QPainterPath()
-        path.moveTo(mapped[0])
-        for point in mapped[1:]:
-            path.lineTo(point)
-        width = max(3.0, min(self._result.width(), self._result.height()) / 160.0)
-        painter.setPen(QPen(QColor(self._color), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawPath(path)
+        pen = QPen(QColor(self._color), self._pen_width(), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        painter.setPen(pen)
+        if start is None:
+            start = end
+        if end is None:
+            end = start
+        if start == end:
+            painter.drawPoint(start)
+        else:
+            painter.drawLine(start, end)
         painter.end()
+        self._pen_last_result = end
         self.update()
 
     def _apply_shape(self, tool: str, widget_rect: QRectF) -> None:
@@ -811,15 +846,21 @@ class SlxCaptureOverlay(QWidget):
             self._drag_start_widget = pos
             self._drag_current_widget = pos
             self._pen_points = [pos] if tool == "pen" else []
+            self._pen_last_result = None
+            if tool == "pen":
+                self._push_undo()
+                self._draw_pen_step(pos, pos)
             self.update()
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position()
         if self._drag_kind is not None:
+            previous = self._drag_current_widget
             self._drag_current_widget = pos
             if self._drag_kind == "tool" and self._tool == "pen":
                 self._pen_points.append(pos)
+                self._draw_pen_step(previous, pos)
             self.update()
         elif self._selection.isNull():
             self.update()
@@ -848,10 +889,12 @@ class SlxCaptureOverlay(QWidget):
             self._drag_current_widget = local
             self._drag_kind = None
             if tool == "pen":
+                previous = self._drag_current_widget
                 self._pen_points.append(local)
-                points = list(self._pen_points)
+                if previous != local:
+                    self._draw_pen_step(previous, local)
                 self._pen_points = []
-                self._apply_pen(points)
+                self._pen_last_result = None
             else:
                 self._apply_shape(tool, QRectF(self._drag_start_widget, local).normalized())
             self.update()

@@ -1,14 +1,13 @@
-"""Страница «SlX»: горячие клавиши скриншотера, настройки записи и последние снимки (без кнопок запуска)."""
+"""Страница «SlX»: горячие клавиши скриншотера, папка сохранения и последние снимки."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -24,7 +23,6 @@ from PySide6.QtWidgets import (
 from core.autoclicker import GlobalHotkey
 from core.i18n import tr
 from core.slx import (
-    ScreenRecorder,
     capture_virtual_screen,
     default_slx_dir,
     full_screen_copy,
@@ -36,114 +34,18 @@ from core.slx import (
 from ui.hotkey_capture import HotkeyCaptureButton
 from ui.slx_colors import ColorPickerButton
 from ui.slx_region import SlxCaptureOverlay
-from ui.theme_manager import repolish
 from ui.widgets import hline
 
 THUMB_W = 196
 THUMB_H = 116
 DEFAULT_FULL_HOTKEY = "Ctrl+Shift+S"
 DEFAULT_BAR_HOTKEY = "Ctrl+Shift+X"
-DEFAULT_RECORD_HOTKEY = "Ctrl+Shift+R"
-
-
-class RecordingBar(QWidget):
-    """Небольшая панель поверх экрана во время записи."""
-
-    stop_requested = Signal()
-    mic_toggled = Signal(bool)
-    system_toggled = Signal(bool)
-
-    def __init__(self) -> None:
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        panel = QFrame(self)
-        panel.setObjectName("QuickSettingsPanel")
-        panel.setProperty("_qss_dynamic", True)
-        panel_layout = QHBoxLayout(panel)
-        panel_layout.setContentsMargins(14, 8, 8, 8)
-        panel_layout.setSpacing(10)
-        self._dot = QLabel("●", panel)
-        self._dot.setStyleSheet("color: #ff3b6b; font-size: 16px;")
-        panel_layout.addWidget(self._dot)
-        self._label = QLabel("00:00", panel)
-        self._label.setStyleSheet("font-weight: 700; font-size: 14px;")
-        panel_layout.addWidget(self._label)
-        self._mic_btn = QPushButton(tr("Микрофон"), panel)
-        self._mic_btn.setObjectName("Chip")
-        self._mic_btn.setCheckable(True)
-        self._mic_btn.setChecked(True)
-        self._mic_btn.setCursor(Qt.PointingHandCursor)
-        self._mic_btn.setToolTip(tr("Включить или выключить микрофон во время записи"))
-        self._mic_btn.setFixedHeight(28)
-        self._mic_btn.toggled.connect(self.mic_toggled.emit)
-        panel_layout.addWidget(self._mic_btn)
-        self._system_btn = QPushButton(tr("Звук системы"), panel)
-        self._system_btn.setObjectName("Chip")
-        self._system_btn.setCheckable(True)
-        self._system_btn.setChecked(True)
-        self._system_btn.setCursor(Qt.PointingHandCursor)
-        self._system_btn.setToolTip(tr("Включить или выключить звук Windows во время записи"))
-        self._system_btn.setFixedHeight(28)
-        self._system_btn.toggled.connect(self.system_toggled.emit)
-        panel_layout.addWidget(self._system_btn)
-        stop_btn = QPushButton(tr("Стоп"), panel)
-        stop_btn.setObjectName("Danger")
-        stop_btn.setCursor(Qt.PointingHandCursor)
-        stop_btn.setFixedHeight(28)
-        stop_btn.clicked.connect(self.stop_requested.emit)
-        panel_layout.addWidget(stop_btn)
-        layout.addWidget(panel)
-        self._blink = True
-        self._timer = QTimer(self)
-        self._timer.setInterval(600)
-        self._timer.timeout.connect(self._tick_blink)
-
-    def set_elapsed(self, seconds: float) -> None:
-        total = max(0, int(seconds))
-        self._label.setText(f"{total // 60:02d}:{total % 60:02d}")
-
-    def set_audio_states(self, microphone: bool, system_audio: bool) -> None:
-        for button, value in ((self._mic_btn, microphone), (self._system_btn, system_audio)):
-            button.blockSignals(True)
-            button.setChecked(bool(value))
-            button.blockSignals(False)
-
-    def set_microphone_state(self, enabled: bool) -> None:
-        self._mic_btn.blockSignals(True)
-        self._mic_btn.setChecked(bool(enabled))
-        self._mic_btn.blockSignals(False)
-
-    def set_system_state(self, enabled: bool) -> None:
-        self._system_btn.blockSignals(True)
-        self._system_btn.setChecked(bool(enabled))
-        self._system_btn.blockSignals(False)
-
-    def _tick_blink(self) -> None:
-        self._blink = not self._blink
-        self._dot.setStyleSheet("color: #ff3b6b; font-size: 16px;" if self._blink else "color: rgba(255, 59, 107, 0.25); font-size: 16px;")
-
-    def show_bar(self) -> None:
-        self.adjustSize()
-        screen = QApplication.primaryScreen()
-        if screen is not None:
-            area = screen.availableGeometry()
-            self.move(max(0, area.right() - self.width() - 24), area.top() + 24)
-        self.show()
-        self.raise_()
-        self._timer.start()
-
-    def hide_bar(self) -> None:
-        self._timer.stop()
-        self.hide()
 
 
 class SlxPage(QWidget):
     notify = Signal(str, str)
     _full_hotkey_fired = Signal()
     _bar_hotkey_fired = Signal()
-    _record_hotkey_fired = Signal()
 
     def __init__(self, config: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -153,32 +55,15 @@ class SlxPage(QWidget):
             set_save_directory(self.config.settings().get("slx_save_dir") or "")
         except Exception:
             set_save_directory("")
-        try:
-            fps = int(self.config.settings().get("slx_fps") or 15)
-        except (TypeError, ValueError, AttributeError):
-            fps = 15
-        self._recorder = ScreenRecorder(fps=max(1, min(60, fps)))
         self._overlay: SlxCaptureOverlay | None = None
         self._draw_color = "#ff3b6b"
         self._hotkey_full = GlobalHotkey()
         self._hotkey_bar = GlobalHotkey()
-        self._hotkey_record = GlobalHotkey()
         self._full_hotkey_fired.connect(self.screenshot_full_instant)
         self._bar_hotkey_fired.connect(self.open_capture_bar)
-        self._record_hotkey_fired.connect(self.toggle_recording)
-        self._rec_timer = QTimer(self)
-        self._rec_timer.setTimerType(Qt.PreciseTimer)
-        self._rec_timer.timeout.connect(self._record_tick)
-        self._rec_ui_timer = QTimer(self)
-        self._rec_ui_timer.setInterval(250)
-        self._rec_ui_timer.timeout.connect(self._update_record_ui)
-        self._bar = RecordingBar()
-        self._bar.stop_requested.connect(self.stop_recording)
-        self._bar.mic_toggled.connect(self._set_microphone_enabled)
-        self._bar.system_toggled.connect(self._set_system_audio_enabled)
         self._thumbs: list[QToolButton] = []
-        self._hotkey_ok = {"full": False, "bar": False, "record": False}
-        self._hotkey_messages = {"full": "", "bar": "", "record": ""}
+        self._hotkey_ok = {"full": False, "bar": False}
+        self._hotkey_messages = {"full": "", "bar": ""}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -199,7 +84,10 @@ class SlxPage(QWidget):
         title_col.setSpacing(2)
         title = QLabel("SlX", host)
         title.setObjectName("H1")
-        subtitle = QLabel(tr("Скриншотер работает по горячим клавишам: снимок экрана, панель инструментов поверх всех окон и запись экрана."), host)
+        subtitle = QLabel(
+            tr("Скриншотер работает по горячим клавишам: снимок всего экрана и выделение области с инструментами поверх всех окон."),
+            host,
+        )
         subtitle.setObjectName("Small")
         subtitle.setWordWrap(True)
         title_col.addWidget(title)
@@ -207,7 +95,6 @@ class SlxPage(QWidget):
         layout.addLayout(title_col)
 
         self._build_hotkeys_card(layout, host)
-        self._build_record_card(layout, host)
         self._build_recent_card(layout, host)
         layout.addStretch(1)
 
@@ -246,14 +133,6 @@ class SlxPage(QWidget):
             self._setting("slx_hotkey_bar", DEFAULT_BAR_HOTKEY),
             lambda text: self._set_hotkey("slx_hotkey_bar", text),
         )
-        self._hotkey_record_button = self._hotkey_row(
-            box,
-            card,
-            "Запись экрана",
-            "Нажмите кнопку и нажмите нужную клавишу: начать или остановить запись экрана",
-            self._setting("slx_hotkey_record", DEFAULT_RECORD_HOTKEY),
-            lambda text: self._set_hotkey("slx_hotkey_record", text),
-        )
         layout.addWidget(card)
 
     @staticmethod
@@ -283,75 +162,8 @@ class SlxPage(QWidget):
         box.addWidget(row)
         return button
 
-    def _build_record_card(self, layout: QVBoxLayout, parent: QWidget) -> None:
-        card, box = self._make_card(parent, "Запись экрана")
-        desc = QLabel(
-            tr("Запись запускается кнопкой «Запись» на панели SlX (или по горячей клавише, или остановить на плавающей панели «Стоп»). Видео сохраняется в MP4 (H.264)."),
-            card,
-        )
-        desc.setObjectName("Small")
-        desc.setWordWrap(True)
-        box.addWidget(desc)
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        fps_label = QLabel(tr("Кадров в секунду"), card)
-        fps_label.setObjectName("Small")
-        row.addWidget(fps_label)
-        self._fps_combo = QComboBox(card)
-        self._fps_combo.setMinimumWidth(84)
-        for value in (10, 15, 24, 30, 60):
-            self._fps_combo.addItem(f"{value}", value)
-        index = self._fps_combo.findData(int(self._recorder.fps))
-        self._fps_combo.setCurrentIndex(index if index >= 0 else 1)
-        self._fps_combo.currentIndexChanged.connect(self._on_fps_changed)
-        row.addWidget(self._fps_combo)
-        self._record_timer_label = QLabel("00:00", card)
-        self._record_timer_label.setStyleSheet("font-size: 16px; font-weight: 700;")
-        row.addWidget(self._record_timer_label)
-        row.addSpacing(8)
-        self._mic_toggle = self._audio_toggle(
-            card,
-            "Микрофон",
-            "Записывать звук с микрофона. Можно включать и выключать во время записи.",
-            self._setting_bool("slx_record_mic", True),
-            self._set_microphone_enabled,
-        )
-        row.addWidget(self._mic_toggle)
-        self._system_toggle = self._audio_toggle(
-            card,
-            "Звук системы",
-            "Записывать звук Windows (то, что слышно в наушниках или динамиках). Можно переключать во время записи.",
-            self._setting_bool("slx_record_system", True),
-            self._set_system_audio_enabled,
-        )
-        row.addWidget(self._system_toggle)
-        row.addStretch(1)
-        open_folder = QPushButton(tr("Открыть папку"), card)
-        open_folder.setObjectName("Secondary")
-        open_folder.setCursor(Qt.PointingHandCursor)
-        open_folder.clicked.connect(self.open_folder)
-        row.addWidget(open_folder)
-        box.addLayout(row)
-        self._record_status = QLabel("", card)
-        self._record_status.setObjectName("Small")
-        self._record_status.setWordWrap(True)
-        box.addWidget(self._record_status)
-        layout.addWidget(card)
-
-    @staticmethod
-    def _audio_toggle(card: QWidget, title: str, tooltip: str, checked: bool, callback: Any) -> QPushButton:
-        button = QPushButton(tr(title), card)
-        button.setObjectName("Chip")
-        button.setCheckable(True)
-        button.setChecked(bool(checked))
-        button.setCursor(Qt.PointingHandCursor)
-        button.setToolTip(tr(tooltip))
-        button.setMinimumHeight(30)
-        button.toggled.connect(callback)
-        return button
-
     def _build_recent_card(self, layout: QVBoxLayout, parent: QWidget) -> None:
-        card, box = self._make_card(parent, "Последние снимки и записи")
+        card, box = self._make_card(parent, "Последние снимки")
         folder_row = QHBoxLayout()
         folder_row.setSpacing(10)
         self._recent_path_label = QLabel("", card)
@@ -362,7 +174,7 @@ class SlxPage(QWidget):
         choose_folder = QPushButton(tr("Выбрать папку…"), card)
         choose_folder.setObjectName("Secondary")
         choose_folder.setCursor(Qt.PointingHandCursor)
-        choose_folder.setToolTip(tr("Выбрать папку для сохранения снимков и видео"))
+        choose_folder.setToolTip(tr("Выбрать папку для сохранения снимков"))
         choose_folder.clicked.connect(self.choose_folder)
         folder_row.addWidget(choose_folder, 0, Qt.AlignTop)
         reset_folder = QPushButton(tr("По умолчанию"), card)
@@ -371,6 +183,11 @@ class SlxPage(QWidget):
         reset_folder.setToolTip(tr("Вернуть папку Документы\\SlX"))
         reset_folder.clicked.connect(self.reset_folder)
         folder_row.addWidget(reset_folder, 0, Qt.AlignTop)
+        open_folder = QPushButton(tr("Открыть папку"), card)
+        open_folder.setObjectName("Secondary")
+        open_folder.setCursor(Qt.PointingHandCursor)
+        open_folder.clicked.connect(self.open_folder)
+        folder_row.addWidget(open_folder, 0, Qt.AlignTop)
         box.addLayout(folder_row)
         self._recent_empty = QLabel(tr("Снимков пока нет. Нажмите горячую клавишу скриншота — снимок появится здесь."), card)
         self._recent_empty.setObjectName("Small")
@@ -393,51 +210,17 @@ class SlxPage(QWidget):
             value = None
         return str(default if value is None else value).strip()
 
-    def _setting_bool(self, key: str, default: bool) -> bool:
-        try:
-            value = self.config.settings().get(key, default)
-        except Exception:
-            value = default
-        if isinstance(value, str):
-            return value.strip().lower() not in ("", "0", "false", "no", "off")
-        return bool(value)
+    @property
+    def draw_color(self) -> str:
+        return self._draw_color
 
-    # ---------- звук записи ----------
-    def _set_microphone_enabled(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        self._recorder.set_microphone_enabled(enabled)
-        if hasattr(self, "_mic_toggle"):
-            self._mic_toggle.blockSignals(True)
-            self._mic_toggle.setChecked(enabled)
-            self._mic_toggle.blockSignals(False)
-        self._bar.set_microphone_state(enabled)
-        try:
-            self.config.update_settings(slx_record_mic=enabled)
-        except Exception:
-            pass
-        if self._recorder.recording:
-            self._record_status.setText(
-                f"{tr('Идёт запись')}: {self._recorder.path.name if self._recorder.path else ''} · "
-                + (tr("микрофон включён") if enabled else tr("микрофон выключен"))
-            )
+    def set_draw_color(self, color: str) -> None:
+        self._draw_color = ColorPickerButton.normalize(color)
+        if self._overlay is not None:
+            self._overlay.set_color(self._draw_color)
 
-    def _set_system_audio_enabled(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        self._recorder.set_system_audio_enabled(enabled)
-        if hasattr(self, "_system_toggle"):
-            self._system_toggle.blockSignals(True)
-            self._system_toggle.setChecked(enabled)
-            self._system_toggle.blockSignals(False)
-        self._bar.set_system_state(enabled)
-        try:
-            self.config.update_settings(slx_record_system=enabled)
-        except Exception:
-            pass
-        if self._recorder.recording:
-            self._record_status.setText(
-                f"{tr('Идёт запись')}: {self._recorder.path.name if self._recorder.path else ''} · "
-                + (tr("звук системы включён") if enabled else tr("звук системы выключен"))
-            )
+    def _on_overlay_color(self, color: str) -> None:
+        self._draw_color = ColorPickerButton.normalize(color)
 
     # ---------- папка сохранения ----------
     def _update_folder_label(self) -> None:
@@ -452,7 +235,7 @@ class SlxPage(QWidget):
             start = str(slx_dir())
         except Exception:
             start = str(default_slx_dir())
-        selected = QFileDialog.getExistingDirectory(self, tr("Выберите папку для снимков и записей"), start)
+        selected = QFileDialog.getExistingDirectory(self, tr("Выберите папку для снимков"), start)
         if not selected:
             return
         set_save_directory(selected)
@@ -475,17 +258,12 @@ class SlxPage(QWidget):
         self.refresh_recent()
         self.notify.emit(f"SlX: {tr('Папка сохранения')} — {default}", "info")
 
-    @property
-    def draw_color(self) -> str:
-        return self._draw_color
-
-    def set_draw_color(self, color: str) -> None:
-        self._draw_color = ColorPickerButton.normalize(color)
-        if self._overlay is not None:
-            self._overlay.set_color(self._draw_color)
-
-    def _on_overlay_color(self, color: str) -> None:
-        self._draw_color = ColorPickerButton.normalize(color)
+    def open_folder(self) -> None:
+        try:
+            folder = slx_dir()
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        except Exception as exc:
+            self.notify.emit(f"{tr('Не удалось открыть папку')}: {exc}", "warning")
 
     # ---------- горячие клавиши ----------
     def _set_hotkey(self, key: str, text: str) -> None:
@@ -495,7 +273,7 @@ class SlxPage(QWidget):
         except Exception:
             pass
         self._register_hotkeys()
-        slot = "full" if "full" in key else ("record" if "record" in key else "bar")
+        slot = "full" if "full" in key else "bar"
         if clean:
             ok = self._hotkey_ok.get(slot, False)
             message = self._hotkey_messages.get(slot, "")
@@ -529,12 +307,6 @@ class SlxPage(QWidget):
             self._setting("slx_hotkey_bar", DEFAULT_BAR_HOTKEY),
             self._bar_hotkey_fired.emit,
             "bar",
-        )
-        self._register_one(
-            self._hotkey_record,
-            self._setting("slx_hotkey_record", DEFAULT_RECORD_HOTKEY),
-            self._record_hotkey_fired.emit,
-            "record",
         )
 
     # ---------- снимки ----------
@@ -609,7 +381,7 @@ class SlxPage(QWidget):
     def open_tool(self, tool: str) -> None:
         self.capture_region()
         overlay = self._overlay
-        if overlay is not None and tool not in ("photo", ""):
+        if overlay is not None and tool not in ("", "none"):
             overlay.select_full()
             overlay.set_tool(tool)
 
@@ -618,13 +390,6 @@ class SlxPage(QWidget):
             self.close_overlay()
             return
         self.capture_region()
-
-    def open_folder(self) -> None:
-        try:
-            folder = slx_dir()
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
-        except Exception as exc:
-            self.notify.emit(f"{tr('Не удалось открыть папку')}: {exc}", "warning")
 
     def refresh_recent(self) -> None:
         self._update_folder_label()
@@ -651,14 +416,9 @@ class SlxPage(QWidget):
             tile.setFixedSize(THUMB_W + 22, THUMB_H + 42)
             tile.setToolTip(str(path))
             pixmap = QPixmap()
-            if path.suffix.lower() in (".avi", ".mp4"):
-                pixmap = QPixmap(THUMB_W, THUMB_H)
-                pixmap.fill(Qt.transparent)
-                pixmap = self._video_placeholder(pixmap)
-            else:
-                img = QImage(str(path))
-                if not img.isNull():
-                    pixmap = QPixmap.fromImage(img.scaled(THUMB_W, THUMB_H, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            img = QImage(str(path))
+            if not img.isNull():
+                pixmap = QPixmap.fromImage(img.scaled(THUMB_W, THUMB_H, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             if not pixmap.isNull():
                 tile.setIcon(QIcon(pixmap))
             name = path.name
@@ -668,22 +428,6 @@ class SlxPage(QWidget):
             tile.clicked.connect(lambda _=False, p=str(path): self._open_recent(p))
             self._thumbs_grid.addWidget(tile, index // columns, index % columns)
             self._thumbs.append(tile)
-
-    @staticmethod
-    def _video_placeholder(pixmap: QPixmap) -> QPixmap:
-        from PySide6.QtCore import QRect
-        from PySide6.QtGui import QColor, QPainter
-
-        painter = QPainter(pixmap)
-        painter.fillRect(pixmap.rect(), QColor(30, 32, 40))
-        painter.setPen(QColor("#f2f2f5"))
-        font = painter.font()
-        font.setPixelSize(20)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.drawText(pixmap.rect(), int(Qt.AlignCenter), "▶ MP4")
-        painter.end()
-        return pixmap
 
     def _open_recent(self, file_path: str) -> None:
         path = Path(file_path)
@@ -695,125 +439,18 @@ class SlxPage(QWidget):
         except Exception:
             pass
 
-    # ---------- запись ----------
-    def recording_active(self) -> bool:
-        return self._recorder.recording
-
-    def toggle_recording(self) -> None:
-        """Горячая клавиша записи: начать запись или остановить текущую."""
-        if self._recorder.recording:
-            self.stop_recording()
-        else:
-            self.start_recording()
-
-    def _on_fps_changed(self, *_args: Any) -> None:
-        try:
-            fps = int(self._fps_combo.currentData() or 15)
-        except (TypeError, ValueError):
-            fps = 15
-        self._recorder.fps = float(max(1, min(60, fps)))
-        try:
-            self.config.update_settings(slx_fps=fps)
-        except Exception:
-            pass
-
-    def start_recording(self) -> None:
-        if self._recorder.recording:
-            return
-        try:
-            fps = int(self._fps_combo.currentData() or 15)
-        except (TypeError, ValueError):
-            fps = 15
-        microphone = self._mic_toggle.isChecked()
-        system_audio = self._system_toggle.isChecked()
-        self._recorder.set_microphone_enabled(microphone)
-        self._recorder.set_system_audio_enabled(system_audio)
-        self._bar.set_audio_states(microphone, system_audio)
-        try:
-            target = self._recorder.start(
-                directory=slx_dir(),
-                fps=fps,
-                system_audio=system_audio,
-                microphone=microphone,
-            )
-        except Exception as exc:
-            self._record_status.setText(f"{tr('Не удалось начать запись')}: {exc}")
-            self.notify.emit(f"SlX: {tr('Не удалось начать запись')}: {exc}", "warning")
-            return
-        interval = max(1, int(round(1000.0 / max(1, fps))))
-        self._rec_timer.setInterval(interval)
-        self._rec_timer.start()
-        self._rec_ui_timer.start()
-        self._record_status.setText(f"{tr('Идёт запись')}: {target.name}")
-        self._update_record_ui()
-        self._bar.show_bar()
-        self.notify.emit(tr("SlX: запись экрана началась"), "info")
-
-    def _record_tick(self) -> None:
-        try:
-            self._recorder.capture_frame()
-        except Exception as exc:
-            self._record_status.setText(f"{tr('Ошибка записи')}: {exc}")
-            self.stop_recording()
-
-    def _update_record_ui(self) -> None:
-        elapsed = self._recorder.elapsed_seconds() if self._recorder.recording else 0.0
-        total = max(0, int(elapsed))
-        self._record_timer_label.setText(f"{total // 60:02d}:{total % 60:02d}")
-        if self._recorder.recording:
-            self._bar.set_elapsed(elapsed)
-
-    def stop_recording(self) -> None:
-        was_recording = self._recorder.recording
-        self._rec_timer.stop()
-        self._rec_ui_timer.stop()
-        try:
-            path = self._recorder.stop()
-        except Exception as exc:
-            path = None
-            self._record_status.setText(f"{tr('Ошибка записи')}: {exc}")
-        self._bar.hide_bar()
-        self._record_timer_label.setText("00:00")
-        if path is not None:
-            self._record_status.setText(f"{tr('Запись сохранена')}: {path.name}")
-            if was_recording:
-                self.notify.emit(f"SlX: {tr('запись сохранена')} — {path.name}", "success")
-        self.refresh_recent()
-
     # ---------- служебное ----------
     def reload_from_config(self) -> None:
         try:
             set_save_directory(self.config.settings().get("slx_save_dir") or "")
         except Exception:
             set_save_directory("")
-        try:
-            fps = int(self.config.settings().get("slx_fps") or 15)
-        except (TypeError, ValueError):
-            fps = 15
-        index = self._fps_combo.findData(fps)
-        if index >= 0:
-            self._fps_combo.blockSignals(True)
-            self._fps_combo.setCurrentIndex(index)
-            self._fps_combo.blockSignals(False)
-        microphone = self._setting_bool("slx_record_mic", True)
-        system_audio = self._setting_bool("slx_record_system", True)
-        self._mic_toggle.blockSignals(True)
-        self._mic_toggle.setChecked(microphone)
-        self._mic_toggle.blockSignals(False)
-        self._system_toggle.blockSignals(True)
-        self._system_toggle.setChecked(system_audio)
-        self._system_toggle.blockSignals(False)
-        self._recorder.set_microphone_enabled(microphone)
-        self._recorder.set_system_audio_enabled(system_audio)
         full = self._setting("slx_hotkey_full", DEFAULT_FULL_HOTKEY)
         bar = self._setting("slx_hotkey_bar", DEFAULT_BAR_HOTKEY)
-        record = self._setting("slx_hotkey_record", DEFAULT_RECORD_HOTKEY)
         if self._hotkey_full_button.hotkey_text() != full:
             self._hotkey_full_button.set_hotkey(full)
         if self._hotkey_bar_button.hotkey_text() != bar:
             self._hotkey_bar_button.set_hotkey(bar)
-        if self._hotkey_record_button.hotkey_text() != record:
-            self._hotkey_record_button.set_hotkey(record)
         self._register_hotkeys()
         self.refresh_recent()
 
@@ -821,19 +458,9 @@ class SlxPage(QWidget):
         return
 
     def shutdown(self) -> None:
-        try:
-            if self._recorder.recording:
-                self.stop_recording()
-        except Exception:
-            pass
-        for hotkey in (self._hotkey_full, self._hotkey_bar, self._hotkey_record):
+        for hotkey in (self._hotkey_full, self._hotkey_bar):
             try:
                 hotkey.unregister()
             except Exception:
                 pass
-        try:
-            self._bar.hide_bar()
-            self._bar.close()
-        except Exception:
-            pass
         self.close_overlay()

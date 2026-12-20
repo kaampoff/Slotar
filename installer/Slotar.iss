@@ -62,7 +62,6 @@ Name: "{userappdata}\{#MyAppName}\updates"; Permissions: users-modify; Flags: un
 Source: "{#MyAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Драйвер VB-Audio Virtual Cable всегда входит в установщик (тихая установка ниже).
 Source: "..\native\vbcable\*"; DestDir: "{app}\native\vbcable"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\native\ffmpeg\*"; DestDir: "{app}\native\ffmpeg"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar - ХАБ приложений и игр"

@@ -1036,3 +1036,12 @@ TRANSLATIONS.update(
         "Текст…": "Text…",
     }
 )
+
+TRANSLATIONS.update(
+    {
+        "Выберите папку для снимков": "Choose a folder for screenshots",
+        "Выбрать папку для сохранения снимков": "Choose a folder for saving screenshots",
+        "Последние снимки": "Recent screenshots",
+        "Скриншотер работает по горячим клавишам: снимок всего экрана и выделение области с инструментами поверх всех окон.": "The screenshot tool works by hotkeys: full-screen capture and area selection with tools on top of all windows.",
+    }
+)
