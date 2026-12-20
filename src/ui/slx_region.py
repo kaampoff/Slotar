@@ -127,7 +127,7 @@ class RegionSelector(QWidget):
         if event.button() == Qt.LeftButton and self._dragging:
             self._dragging = False
             self._current = event.position().toPoint()
-            rect = self._current_rect().intersected(QRect(0, 0, self._image.width(), self._image.height()))
+            rect = self._current_rect().intersected(QRect(0, 0, self.width(), self.height()))
             if rect.width() >= 4 and rect.height() >= 4:
                 self._finish(rect)
             else:
@@ -144,12 +144,46 @@ class RegionSelector(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.raise_()
+        self.activateWindow()
+        self.setFocus(Qt.ActiveWindowFocusReason)
+        try:
+            self.grabKeyboard()
+        except Exception:
+            pass
+
+    def _map_to_image(self, rect: QRect) -> QRect:
+        """Переводит прямоугольник из координат оверлея в координаты снимка экрана."""
+        image = self._image
+        if image is None or image.isNull():
+            return QRect()
+        widget_w = max(1, self.width())
+        widget_h = max(1, self.height())
+        left = rect.left() * image.width() / widget_w
+        top = rect.top() * image.height() / widget_h
+        width = rect.width() * image.width() / widget_w
+        height = rect.height() * image.height() / widget_h
+        mapped = QRect(
+            int(round(left)),
+            int(round(top)),
+            max(1, int(round(width))),
+            max(1, int(round(height))),
+        )
+        return mapped.normalized().intersected(QRect(0, 0, image.width(), image.height()))
+
     def _finish(self, rect: QRect) -> None:
         if self._finished:
             return
         self._finished = True
-        self._selection = rect
-        self.selected.emit(QRect(rect))
+        mapped = self._map_to_image(rect)
+        self._selection = mapped
+        try:
+            self.hide()
+        except Exception:
+            pass
+        self.selected.emit(mapped)
         self.close()
 
     def _cancel(self) -> None:

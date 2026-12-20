@@ -421,6 +421,7 @@ def build_app(version: str, dist_root: Path | None = None) -> Path:
         "--add-data", f"{ffmpeg_dir};native/ffmpeg",
         "--collect-all", "sounddevice",
         "--collect-all", "soundfile",
+        "--collect-all", "soundcard",
         "--paths", str(ROOT / "src"),
         "--paths", str(ROOT),
         "--hidden-import", "numpy",

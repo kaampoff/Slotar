@@ -190,7 +190,7 @@ class SlxMp4Tests(unittest.TestCase):
         if slx.ffmpeg_executable() is None:
             self.skipTest("ffmpeg не найден")
         folder = Path(tempfile.mkdtemp(prefix="slx-rec-", dir=tempfile.gettempdir()))
-        recorder = slx.ScreenRecorder(fps=10)
+        recorder = slx.ScreenRecorder(fps=10, audio=False)
         target = recorder.start(directory=folder)
         self.assertEqual(target.suffix, ".mp4")
         frame = QImage(recorder._writer.width, recorder._writer.height, QImage.Format_ARGB32)
@@ -203,6 +203,51 @@ class SlxMp4Tests(unittest.TestCase):
         self.assertTrue(out.exists())
         self.assertEqual(out.suffix, ".mp4")
         self.assertGreater(out.stat().st_size, 100)
+
+    def test_audio_mix_and_mux_into_mp4(self):
+        import subprocess
+
+        import numpy as np
+
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QColor, QImage
+
+        from core import slx
+
+        ffmpeg = slx.ffmpeg_executable()
+        if ffmpeg is None:
+            self.skipTest("ffmpeg не найден")
+        folder = Path(tempfile.mkdtemp(prefix="slx-audio-", dir=tempfile.gettempdir()))
+        system_pcm = folder / "system.pcm"
+        mic_pcm = folder / "mic.pcm"
+        frames = 48000
+        system_data = np.full(frames * 2, 1000, dtype=np.int16)
+        mic_data = np.full(frames * 2, -300, dtype=np.int16)
+        system_pcm.write_bytes(system_data.tobytes())
+        mic_pcm.write_bytes(mic_data.tobytes())
+        wav = folder / "mix.wav"
+        self.assertTrue(slx._mix_pcm_tracks([system_pcm, mic_pcm], wav))
+        self.assertTrue(wav.exists())
+        video = folder / "video.mp4"
+        writer = slx.FfmpegMp4Writer(video, 160, 120, 10, ffmpeg=ffmpeg)
+        writer.open()
+        for index in range(3):
+            frame = QImage(160, 120, QImage.Format_ARGB32)
+            frame.fill(QColor(20 * index, 80, 160))
+            writer.add_frame(frame)
+        writer.close()
+        output = folder / "final.mp4"
+        self.assertTrue(slx.mux_audio_into_video(video, wav, output))
+        self.assertTrue(output.exists() and output.stat().st_size > 200)
+        probe = subprocess.run(
+            [str(ffmpeg), "-hide_banner", "-i", str(output)],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self.assertIn("Audio:", probe.stderr)
+        self.assertIn("aac", probe.stderr.lower())
 
     def test_ffmpeg_archive_helpers(self):
         import build
@@ -325,6 +370,44 @@ class SlxUiTests(unittest.TestCase):
         picker2.cancelled.connect(lambda: cancelled2.append(True))
         picker2._cancel()
         self.assertEqual(cancelled2, [True])
+        # Рамка в координатах оверлея переводится в координаты снимка (например, при другом масштабе)
+        scaled = RegionSelector(image, QRect(0, 0, 150, 100))
+        mapped = []
+        scaled.selected.connect(lambda rect: mapped.append(rect))
+        scaled._finish(QRect(10, 20, 50, 25))
+        self.assertEqual(len(mapped), 1)
+        self.assertEqual(mapped[0].width(), 100)
+        self.assertEqual(mapped[0].height(), 50)
+        self.assertLess(mapped[0].x(), image.width())
+
+    def test_editor_pixelate_mode_and_escape_clears_mode(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtTest import QTest
+
+        from ui.slx_editor import SlxEditor
+
+        config = SimpleNamespace(settings=lambda: {})
+        image = QImage(200, 150, QImage.Format_ARGB32)
+        image.fill(QColor(20, 20, 20))
+        editor = SlxEditor(config, image, initial_tool="pixelate")
+        self.addCleanup(editor.close)
+        editor.show()
+        QApplication.processEvents()
+        self.assertEqual(editor.current_tool, "pixelate")
+        self.assertTrue(editor._tool_buttons["pixelate"].isChecked())
+        self.assertIn("пикселями", editor._hint.text())
+        editor._tool_buttons["pixelate"].setFocus()
+        QTest.keyClick(editor._tool_buttons["pixelate"], Qt.Key_Escape)
+        QApplication.processEvents()
+        self.assertEqual(editor.current_tool, "none")
+        self.assertFalse(editor._tool_buttons["pixelate"].isChecked())
+        editor._tool_buttons["blur"].click()
+        self.assertEqual(editor.current_tool, "blur")
+        editor._tool_buttons["pixelate"].click()
+        self.assertEqual(editor.current_tool, "pixelate")
+        self.assertFalse(editor._tool_buttons["blur"].isChecked())
+        self.assertTrue(editor._tool_buttons["pixelate"].isChecked())
 
     def test_slx_page_hotkey_and_region_capture(self):
         from PySide6.QtGui import QImage
@@ -390,6 +473,36 @@ class SlxUiTests(unittest.TestCase):
             page._on_region_selected(QRect(20, 20, 80, 60))
             self.assertEqual(len(opened), 1)
             self.assertEqual((opened[0][0].width(), opened[0][0].height()), (80, 60))
+            # 60 к/с доступно в списке кадров
+            fps_values = [page._fps_combo.itemData(i) for i in range(page._fps_combo.count())]
+            self.assertIn(60, fps_values)
+            page._fps_combo.setCurrentIndex(page._fps_combo.findData(60))
+            self.assertEqual(page._recorder.fps, 60.0)
+            # Микрофон и звук системы переключаются и сохраняются
+            page._mic_toggle.setChecked(False)
+            self.assertFalse(page._recorder.microphone_enabled)
+            self.assertFalse(config.data["slx_record_mic"])
+            page._mic_toggle.setChecked(True)
+            self.assertTrue(page._recorder.microphone_enabled)
+            page._system_toggle.setChecked(False)
+            self.assertFalse(page._recorder.system_audio_enabled)
+            self.assertFalse(config.data["slx_record_system"])
+            page._system_toggle.setChecked(True)
+            # Кнопки на панели записи синхронизированы
+            page._bar._mic_btn.setChecked(False)
+            self.assertFalse(page._recorder.microphone_enabled)
+            self.assertFalse(page._mic_toggle.isChecked())
+            page._bar._mic_btn.setChecked(True)
+            # Выбор папки сохранения
+            chosen = tempfile.mkdtemp(prefix="slx-save-dir-", dir=tempfile.gettempdir())
+            with mock.patch.dict(os.environ, {"SLOTAR_SLX_DIR": ""}), \
+                    mock.patch.object(slx_page_module.QFileDialog, "getExistingDirectory", return_value=chosen):
+                page.choose_folder()
+            self.assertEqual(config.data["slx_save_dir"], chosen)
+            self.assertIn(chosen, page._recent_path_label.text())
+            with mock.patch.dict(os.environ, {"SLOTAR_SLX_DIR": ""}):
+                page.reset_folder()
+            self.assertEqual(config.data["slx_save_dir"], "")
             page._hotkey_full_button.hotkeyCaptured.emit("Ctrl+Alt+X")
             self.assertEqual(config.data["slx_hotkey_full"], "Ctrl+Alt+X")
             self.assertEqual(FakeHotkey.instances[-3].registered, "Ctrl+Alt+X")
@@ -489,11 +602,17 @@ class SlxUiTests(unittest.TestCase):
             texts = [button.text() for button in bar._buttons]
             for expected in ("Экран", "Область", "Размытие", "Пиксели", "Текст", "Смайлик", "Круг", "Стрелка", "Фото с экрана", "Запись"):
                 self.assertIn(expected, texts)
+            from PySide6.QtTest import QTest
+
             opened = []
             page._open_editor = lambda image, file_path=None, initial_tool="none": opened.append(initial_tool)
             bar._do_tool("circle")
-            self.assertEqual(opened, ["circle"])
             self.assertFalse(bar.isVisible())
+            QTest.qWait(220)
+            self.assertEqual(opened, ["circle"])
+            bar._do_tool("pixelate")
+            QTest.qWait(220)
+            self.assertEqual(opened[-1], "pixelate")
             page.set_draw_color("#00bcd4")
             self.assertEqual(bar._color_button.color, "#00bcd4")
 

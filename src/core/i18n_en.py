@@ -995,3 +995,27 @@ TRANSLATIONS.update(
         "ffmpeg не найден: установите Slotar заново или добавьте ffmpeg в PATH": "ffmpeg not found: reinstall Slotar or add ffmpeg to PATH",
     }
 )
+
+TRANSLATIONS.update(
+    {
+        "Вернуть папку Документы\\SlX": "Restore the Documents\\SlX folder",
+        "Включить или выключить звук Windows во время записи": "Turn Windows system audio on or off while recording",
+        "Включить или выключить микрофон во время записи": "Turn the microphone on or off while recording",
+        "Выберите папку для снимков и записей": "Choose a folder for screenshots and recordings",
+        "Выбрать папку для сохранения снимков и видео": "Choose a folder for saving screenshots and videos",
+        "Выбрать папку…": "Choose folder…",
+        "Записывать звук Windows (то, что слышно в наушниках или динамиках). Можно переключать во время записи.": "Record Windows audio (what you hear in headphones or speakers). Can be toggled while recording.",
+        "Записывать звук с микрофона. Можно включать и выключать во время записи.": "Record sound from the microphone. Can be turned on and off while recording.",
+        "Звук системы": "System audio",
+        "Не удалось открыть редактор": "Could not open the editor",
+        "Не удалось сделать снимок области": "Could not capture the selected area",
+        "Папка сохранения": "Save folder",
+        "Папка сохранения изменена": "Save folder changed",
+        "По умолчанию": "Default",
+        "Режим отменён": "Mode cancelled",
+        "звук системы включён": "system audio on",
+        "звук системы выключен": "system audio off",
+        "микрофон включён": "microphone on",
+        "микрофон выключен": "microphone off",
+    }
+)

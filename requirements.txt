@@ -6,4 +6,5 @@ pyinstaller>=6.10,<7
 numpy>=1.26
 sounddevice>=0.5
 soundfile>=0.12
+soundcard>=0.4
 pycaw>=20240224

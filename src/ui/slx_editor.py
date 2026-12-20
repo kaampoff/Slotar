@@ -395,11 +395,13 @@ class SlxEditor(QWidget):
         QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo)
         QShortcut(QKeySequence("Ctrl+C"), self, activated=self.copy_to_clipboard)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.cancel_tool)
 
         self._set_tool(initial_tool if initial_tool in dict((k, 1) for k, _, _ in TOOLS) or initial_tool in ("none", "emoji", "place") else "none")
         width = min(1500, max(900, self.image.width() + 60))
         height = min(950, max(600, self.image.height() + 160))
         self.resize(width, height)
+        self.canvas.setFocus(Qt.OtherFocusReason)
         self._sync_clipboard()
 
     # ---------- свойства ----------
@@ -430,6 +432,8 @@ class SlxEditor(QWidget):
     # ---------- инструменты ----------
     def _set_tool(self, tool: str) -> None:
         self._tool = tool
+        self.canvas._drag_start = None
+        self.canvas._drag_end = None
         if tool not in ("emoji", "place"):
             self.canvas._hover = None
         for key, button in self._tool_buttons.items():
@@ -447,11 +451,22 @@ class SlxEditor(QWidget):
             "place": tr("Нажмите на снимок, чтобы вставить фрагмент экрана."),
         }
         self._hint.setText(hints.get(tool, hints["none"]))
+        self._status.setText(tr("Готово") if tool == "none" else "")
         self.canvas.update()
+
+    def cancel_tool(self) -> None:
+        """Esc: снять выбранный режим и недорисованную область."""
+        self._pending = None
+        self.canvas._drag_start = None
+        self.canvas._drag_end = None
+        if self._tool != "none":
+            self._set_tool("none")
+            self._status.setText(tr("Режим отменён"))
 
     def _on_tool_toggled(self, key: str, checked: bool) -> None:
         if checked:
-            self._set_tool(key)
+            if self._tool != key:
+                self._set_tool(key)
         elif self._tool == key:
             self._set_tool("none")
 
@@ -696,8 +711,7 @@ class SlxEditor(QWidget):
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key_Escape:
             if self._tool != "none" or self._pending is not None:
-                self._pending = None
-                self._set_tool("none")
+                self.cancel_tool()
                 event.accept()
                 return
         super().keyPressEvent(event)

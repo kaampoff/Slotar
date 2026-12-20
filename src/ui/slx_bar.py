@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from core.i18n import tr
@@ -83,21 +83,22 @@ class SlxCaptureBar(QWidget):
         return line
 
     # ---------- действия ----------
-    def _do_full(self) -> None:
+    def _run_after_hide(self, callback: Any, delay_ms: int = 140) -> None:
+        """Даёт окну панели исчезнуть с экрана, чтобы она не попала на снимок."""
         self.hide()
-        self.page.capture_full()
+        QTimer.singleShot(delay_ms, callback)
+
+    def _do_full(self) -> None:
+        self._run_after_hide(self.page.capture_full)
 
     def _do_region(self) -> None:
-        self.hide()
-        self.page.capture_region()
+        self._run_after_hide(self.page.capture_region)
 
     def _do_tool(self, tool: str) -> None:
-        self.hide()
-        self.page.open_tool(tool)
+        self._run_after_hide(lambda value=tool: self.page.open_tool(value))
 
     def _do_photo(self) -> None:
-        self.hide()
-        self.page.open_tool("photo")
+        self._run_after_hide(lambda: self.page.open_tool("photo"))
 
     def _do_record(self) -> None:
         self.hide()
