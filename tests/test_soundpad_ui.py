@@ -1,4 +1,4 @@
-"""Проверка страницы саундпада в offscreen-режиме без реального показа окна."""
+"""Проверка страницы саундпада в offscreen-режиме с поддельным аудиосервисом."""
 from __future__ import annotations
 
 import os
@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("SLOTAR_DATA_DIR", tempfile.mkdtemp(prefix="slotar-soundpad-ui-"))
@@ -18,16 +20,26 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 try:
-    from PySide6.QtMultimedia import QMediaDevices
     from PySide6.QtWidgets import QApplication
 except Exception:  # pragma: no cover
     QApplication = None  # type: ignore[assignment]
-    QMediaDevices = None  # type: ignore[assignment]
 
 
 class FakeConfig:
-    def __init__(self):
-        self.data = {"soundpad": []}
+    def __init__(self, **initial):
+        self.data = {
+            "soundpad": [],
+            "soundpad_mic_device": "",
+            "soundpad_headphone_device": "",
+            "soundpad_mic_volume": 100,
+            "soundpad_self_volume": 80,
+            "soundpad_mic_db": 0,
+            "soundpad_self_db": -3,
+            "soundpad_control_hotkeys": {},
+            "soundpad_to_mic": True,
+            "soundpad_to_headphones": True,
+        }
+        self.data.update(initial)
 
     def settings(self):
         return self.data
@@ -36,73 +48,603 @@ class FakeConfig:
         self.data.update(kwargs)
 
 
-@unittest.skipIf(QApplication is None, "PySide6 QtMultimedia недоступен")
+class FakeCableStatus:
+    def __init__(self, ready=True):
+        self.driver_ready = bool(ready)
+        self.installed = bool(ready)
+        self.input_present = bool(ready)
+        self.output_present = bool(ready)
+        self.input_device_index = 30 if ready else None
+        self.output_device_index = 31 if ready else None
+        self.input_endpoint_id = "cable-in" if ready else ""
+        self.output_endpoint_id = "cable-out" if ready else ""
+
+
+class FakeDevice:
+    def __init__(self, index, name, kind, is_default=False, endpoint_id=""):
+        self.index = index
+        self.name = name
+        self.kind = kind
+        self.is_default = is_default
+        self.endpoint_id = endpoint_id
+
+
+class FakeAudioService:
+    def __init__(self):
+        self.microphone_enabled = False
+        self.mic_volume = 1.0
+        self.self_volume = 0.8
+        self.mic_device = None
+        self.headphone_device = None
+        self.status = FakeCableStatus(True)
+        self.microphones = [
+            FakeDevice(1, "Микрофон (2- Temple)", "input", True, "mic-1"),
+            FakeDevice(2, "Микрофон (ME6S)", "input", False, "mic-2"),
+        ]
+        self.headphones = [
+            FakeDevice(10, "Наушники (2- Temple)", "output", True, "hp-1"),
+            FakeDevice(11, "Динамики (ME6S)", "output", False, "hp-2"),
+        ]
+        self.played = []
+        self.removed = []
+        self.preloaded = []
+        self.synced = []
+        self.stopped = 0
+        self.shutdown_called = False
+        self.enable_calls = []
+        self.playing = False
+        self.paused = False
+        self.pause_toggles = 0
+        self.duration = 12.0
+        self.position = 0.0
+        self.seek_calls = []
+        self.sound_to_mic = True
+        self.sound_to_headphones = True
+
+    def list_microphones(self):
+        return list(self.microphones)
+
+    def list_headphones(self):
+        return list(self.headphones)
+
+    def cable_status(self):
+        return self.status
+
+    def set_microphone_device(self, device):
+        self.mic_device = device
+
+    def set_headphone_device(self, device):
+        self.headphone_device = device
+
+    def set_mic_volume(self, value):
+        self.mic_volume = float(value)
+
+    def set_self_volume(self, value):
+        self.self_volume = float(value)
+
+    def set_sound_to_mic(self, enabled):
+        self.sound_to_mic = bool(enabled)
+
+    def set_sound_to_headphones(self, enabled):
+        self.sound_to_headphones = bool(enabled)
+
+    def sync_sounds(self, sounds):
+        self.synced.append(list(sounds))
+
+    def preload_sound(self, sound_id, path):
+        self.preloaded.append((sound_id, path))
+
+    def remove_sound(self, sound_id):
+        self.removed.append(sound_id)
+
+    def play_sound(self, sound_id, path=None):
+        self.played.append((sound_id, path))
+        self.playing = True
+        self.paused = False
+        self.position = 0.0
+
+    def stop_all(self):
+        self.stopped += 1
+        self.playing = False
+        self.paused = False
+        self.position = 0.0
+
+    @property
+    def duration_seconds(self):
+        return float(self.duration)
+
+    @property
+    def position_seconds(self):
+        return float(self.position)
+
+    def seek_ratio(self, ratio):
+        ratio = max(0.0, min(1.0, float(ratio)))
+        self.seek_calls.append(ratio)
+        if not self.playing and not self.paused:
+            return False
+        self.position = ratio * self.duration
+        return True
+
+    @property
+    def is_playing(self):
+        return bool(self.playing and not self.paused)
+
+    @property
+    def is_paused(self):
+        return bool(self.paused)
+
+    def set_paused(self, paused):
+        self.paused = bool(paused) and (self.playing or self.paused)
+        return self.paused
+
+    def toggle_pause(self):
+        self.pause_toggles += 1
+        if not self.playing and not self.paused:
+            return False
+        self.paused = not self.paused
+        return self.paused
+
+    def set_microphone_enabled(self, enabled):
+        self.enable_calls.append(bool(enabled))
+        if enabled and not self.status.driver_ready:
+            raise AssertionError("нельзя включать без драйвера")
+        self.microphone_enabled = bool(enabled)
+        return self.microphone_enabled
+
+    def refresh_devices(self):
+        pass
+
+    def shutdown(self):
+        self.shutdown_called = True
+        self.microphone_enabled = False
+
+
+@unittest.skipIf(QApplication is None, "PySide6 недоступен")
 class SoundpadPageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_device_combo_lists_audio_inputs_and_media_controls(self):
+    def _make_page(self, audio=None, **config):
         from ui.pages.soundpad_page import SoundpadPage
 
-        page = SoundpadPage(FakeConfig())
-        self.assertFalse(hasattr(page, "_mic_device_combo"))
-        self.assertFalse(hasattr(page, "_mic_switch"))
-        self.assertFalse(hasattr(page, "_install_cable_btn"))
-        self.assertFalse(hasattr(page, "_setup_finished"))
-        self.assertTrue(hasattr(page, "_media_prev_btn"))
-        self.assertTrue(hasattr(page, "_media_pause_btn"))
-        self.assertTrue(hasattr(page, "_media_next_btn"))
-        self.assertEqual(page._media_title.text(), "Ничего не воспроизводится")
-        self.assertEqual(page._apo_configure_btn.text(), "Настроить саундпад в микрофон")
-        self.assertEqual(page._apo_disconnect_btn.text(), "Отключить саундпад из микрофона")
-        self.assertEqual(page._apo_check_btn.text(), "Проверить настройку")
-        self.assertEqual(page._apo_reapply_btn.text(), "Переприменить настройку")
-        self.assertEqual(page._apo_diag_btn.text(), "Собрать диагностику")
-        self.assertTrue(page._apo_status_label.text().strip())
-        self.assertGreaterEqual(page._apo_device_combo.count(), 1)
-        start_volume = page._volume_slider.value()
-        page._adjust_volume(-5)
-        self.assertEqual(page._volume_slider.value(), max(0, start_volume - 5))
-        self.assertEqual(page._media_volume_label.text(), f"{max(0, start_volume - 5)}%")
-        page._adjust_volume(10)
-        self.assertEqual(page._volume_slider.value(), min(100, max(0, start_volume - 5) + 10))
-        page.close()
+        service = audio or FakeAudioService()
+        page = SoundpadPage(FakeConfig(**config), audio_service=service)
+        self.addCleanup(page.shutdown)
+        return page, service
 
-    def test_apo_card_shows_devices_and_status_from_manager(self):
-        from core.equalizer_apo import (
-            CaptureDevice,
-            EqualizerApoStatus,
-            SetupCheck,
-            SetupReport,
+    @staticmethod
+    def _press_key(widget, key):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        widget.keyPressEvent(
+            QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier)
         )
-        from ui.pages.soundpad_page import SoundpadPage
 
-        class FakeManager:
-            def list_devices(self):
-                return [CaptureDevice("{D5C58BBD-BEE8-4DD7-B18F-2EA23C511249}", "Микрофон", "ME6S")]
+    def test_controls_devices_and_no_legacy_apo_ui(self):
+        from audio.soundpad_mixer import GAIN_DB_PRESETS
 
-            def status(self, guid="", name=""):
-                return EqualizerApoStatus(True, True, guid, name, f"Настроено для: {name}")
+        page, audio = self._make_page()
+        self.assertFalse(hasattr(page, "_apo_configure_btn"))
+        self.assertFalse(hasattr(page, "_apo_status_label"))
+        self.assertEqual(page._mic_switch.text(), "Саундпад в микрофон")
+        self.assertEqual(page._stop_btn.text(), "Остановить всё")
+        self.assertEqual(page._settings_btn.text(), "Настройки")
+        self.assertFalse(page._settings_btn.icon().isNull())
+        self.assertEqual(page._to_mic_btn.text(), "Микрофон")
+        self.assertEqual(page._to_hp_btn.text(), "Наушники")
+        self.assertTrue(page._to_mic_btn.isCheckable())
+        self.assertTrue(page._to_hp_btn.isCheckable())
+        self.assertTrue(page._to_mic_btn.isChecked())
+        self.assertTrue(page._to_hp_btn.isChecked())
+        self.assertEqual(page._mic_volume_combo.count(), len(GAIN_DB_PRESETS))
+        self.assertEqual(page._self_volume_combo.count(), len(GAIN_DB_PRESETS))
+        self.assertEqual(page.current_mic_db(), 0)
+        self.assertEqual(page.current_self_db(), -3)
+        self.assertEqual(page._mic_volume_combo.currentText(), "0 дБ")
+        self.assertEqual(page._self_volume_combo.currentText(), "-3 дБ")
+        self.assertEqual(page._mic_device_combo.count(), 2)
+        self.assertEqual(page._headphone_device_combo.count(), 2)
+        self.assertEqual(page._mic_device_combo.currentText(), "Микрофон (2- Temple)")
+        self.assertEqual(page._headphone_device_combo.currentText(), "Наушники (2- Temple)")
+        self.assertIn("Драйвер готов", page._driver_status_label.text())
+        self.assertEqual(page._routing_status_label.text(), "Статус: выключено")
+        self.assertIsNotNone(audio.mic_device)
+        self.assertIsNotNone(audio.headphone_device)
+        self.assertEqual(page._media_title.text(), "Ничего не воспроизводится")
+        self.assertEqual(page._media_pause_btn.text(), "")
+        self.assertFalse(page._media_prev_btn.icon().isNull())
+        self.assertFalse(page._media_pause_btn.icon().isNull())
+        self.assertFalse(page._media_next_btn.icon().isNull())
+        self.assertFalse(page._media_volume_down_btn.icon().isNull())
+        self.assertFalse(page._media_volume_up_btn.icon().isNull())
+        self.assertEqual(page._media_pause_btn.toolTip(), "Пауза")
+        self.assertFalse(page._media_prev_btn.isEnabled())
+        self.assertFalse(page._media_next_btn.isEnabled())
+        self.assertFalse(page._media_seek_slider.isEnabled())
+        self.assertEqual(page._media_position_label.text(), "0:00")
+        self.assertEqual(page._media_duration_label.text(), "0:00")
+        self.assertEqual(page._media_volume_label.text(), "-3 дБ")
 
-            def check_setup(self, guid="", name=""):
-                return SetupReport(
-                    ok=True,
-                    checks=[SetupCheck("EqualizerAPO установлен", True, "config.txt: есть, Editor.exe: есть")],
-                    hint="",
-                )
+    def test_volume_combos_in_db_apply_and_persist(self):
+        from audio.soundpad_mixer import db_to_gain
 
-        page = SoundpadPage(FakeConfig())
-        page._apo_manager = FakeManager()
-        page._reload_apo_devices()
-        self.assertEqual(page._apo_device_combo.count(), 1)
-        self.assertEqual(page._apo_device_combo.itemText(0), "Микрофон (ME6S)")
-        self.assertEqual(page._apo_status_label.text(), "Настроено для: Микрофон (ME6S)")
-        page._check_soundpad_microphone()
-        check_text = page._apo_status_label.text()
-        self.assertIn("Проверка настройки:", check_text)
-        self.assertIn("OK - EqualizerAPO установлен", check_text)
-        page.close()
+        page, audio = self._make_page(soundpad_mic_db=-6, soundpad_self_db=-12)
+        self.assertAlmostEqual(audio.mic_volume, db_to_gain(-6))
+        self.assertAlmostEqual(audio.self_volume, db_to_gain(-12))
+        page.set_mic_db(6)
+        page.set_self_db(-3)
+        self.assertEqual(page._mic_volume_combo.currentText(), "+6 дБ")
+        self.assertEqual(page._self_volume_combo.currentText(), "-3 дБ")
+        self.assertAlmostEqual(audio.mic_volume, db_to_gain(6))
+        self.assertAlmostEqual(audio.self_volume, db_to_gain(-3))
+        self.assertEqual(page.config.settings()["soundpad_mic_db"], 6)
+        self.assertEqual(page.config.settings()["soundpad_self_db"], -3)
+        self.assertEqual(page._media_volume_label.text(), "-3 дБ")
+
+    def test_old_percent_settings_are_migrated_to_db_presets(self):
+        from audio.soundpad_mixer import db_to_gain
+
+        page, audio = self._make_page(
+            soundpad_mic_volume=40,
+            soundpad_self_volume=5,
+            soundpad_mic_db=None,
+            soundpad_self_db=None,
+        )
+        self.assertEqual(page.current_mic_db(), -9)
+        self.assertEqual(page.current_self_db(), -24)
+        self.assertEqual(page._mic_volume_combo.currentText(), "-9 дБ")
+        self.assertEqual(page._self_volume_combo.currentText(), "-24 дБ")
+        self.assertAlmostEqual(audio.mic_volume, db_to_gain(-9))
+        self.assertAlmostEqual(audio.self_volume, db_to_gain(-24))
+        self.assertEqual(page.config.settings()["soundpad_mic_db"], -9)
+        self.assertEqual(page.config.settings()["soundpad_self_db"], -24)
+
+    def test_output_buttons_disable_headphones_or_microphone_independently(self):
+        page, audio = self._make_page()
+        page._to_hp_btn.setChecked(False)
+        self.assertFalse(audio.sound_to_headphones)
+        self.assertTrue(audio.sound_to_mic)
+        self.assertFalse(page.config.settings()["soundpad_to_headphones"])
+        self.assertTrue(page.config.settings()["soundpad_to_mic"])
+        page._to_mic_btn.setChecked(False)
+        self.assertFalse(audio.sound_to_mic)
+        self.assertFalse(page.config.settings()["soundpad_to_mic"])
+        page._to_hp_btn.setChecked(True)
+        self.assertTrue(audio.sound_to_headphones)
+        self.assertTrue(page.config.settings()["soundpad_to_headphones"])
+        page._to_mic_btn.setChecked(True)
+        self.assertTrue(audio.sound_to_mic)
+
+    def test_device_change_saves_and_applies(self):
+        page, audio = self._make_page()
+        page._mic_device_combo.setCurrentIndex(1)
+        page._headphone_device_combo.setCurrentIndex(1)
+        self.assertEqual(page.config.settings()["soundpad_mic_device"], "Микрофон (ME6S)")
+        self.assertEqual(page.config.settings()["soundpad_headphone_device"], "Динамики (ME6S)")
+        self.assertEqual(audio.mic_device.name, "Микрофон (ME6S)")
+        self.assertEqual(audio.headphone_device.name, "Динамики (ME6S)")
+
+    def test_mic_switch_enables_and_disables_routing(self):
+        page, audio = self._make_page()
+        page._mic_switch.setChecked(True)
+        self.assertTrue(audio.microphone_enabled)
+        self.assertEqual(page._routing_status_label.text(), "Статус: активно")
+        page._mic_switch.setChecked(False)
+        self.assertFalse(audio.microphone_enabled)
+        self.assertEqual(page._routing_status_label.text(), "Статус: выключено")
+
+    def test_missing_driver_installs_and_enables_after_success(self):
+        audio = FakeAudioService()
+        audio.status = FakeCableStatus(False)
+        page, _ = self._make_page(audio=audio)
+
+        def fake_ensure(*, install=True, logger=None):
+            audio.status = FakeCableStatus(True)
+            return True
+
+        with mock.patch("ui.pages.soundpad_page.ensure_vbcable", side_effect=fake_ensure):
+            page._audio.status = FakeCableStatus(False)
+            page._set_microphone_enabled(True)
+            self.assertFalse(audio.microphone_enabled)
+            for _ in range(100):
+                self.app.processEvents()
+                if not page._driver_check_running:
+                    break
+                import time
+
+                time.sleep(0.01)
+        self.assertFalse(page._driver_check_running)
+        self.assertTrue(audio.microphone_enabled)
+        self.assertEqual(page._routing_status_label.text(), "Статус: активно")
+
+    def test_missing_driver_failure_keeps_switch_off(self):
+        audio = FakeAudioService()
+        audio.status = FakeCableStatus(False)
+        page, _ = self._make_page(audio=audio)
+        with mock.patch("ui.pages.soundpad_page.ensure_vbcable", return_value=False):
+            page._audio.status = FakeCableStatus(False)
+            page._set_microphone_enabled(True)
+            for _ in range(100):
+                self.app.processEvents()
+                if not page._driver_check_running:
+                    break
+                import time
+
+                time.sleep(0.01)
+        self.assertFalse(page._driver_check_running)
+        self.assertFalse(audio.microphone_enabled)
+        self.assertFalse(page._mic_switch.isChecked())
+
+    def test_sound_cards_hotkeys_play_and_stop(self):
+        tmp = tempfile.mkdtemp(prefix="slotar-sounds-")
+        sound_path = Path(tmp) / "beep.wav"
+        sound_path.write_bytes(b"RIFF")
+        config = FakeConfig(
+            soundpad=[
+                {"id": "s1", "name": "Бип", "path": str(sound_path), "hotkey": "F6"},
+                {"id": "s2", "name": "Бум", "path": str(sound_path)},
+            ]
+        )
+        audio = FakeAudioService()
+
+        class FakeHotkey:
+            registered = []
+
+            def register(self, binding, callback):
+                FakeHotkey.registered.append((binding, callback))
+                return True, ""
+
+            def unregister(self):
+                pass
+
+        with mock.patch("ui.pages.soundpad_page.GlobalHotkey", FakeHotkey):
+            page, _ = self._make_page(audio=audio, soundpad=config.settings()["soundpad"])
+            page.reload_from_config()
+            self.assertEqual(len(page._cards), 2)
+            self.assertTrue(page._empty.isHidden())
+            self.assertTrue(page._media_prev_btn.isEnabled())
+            self.assertTrue(page._media_next_btn.isEnabled())
+            self.assertEqual(page._cards[0]._hotkey_button.hotkey_text(), "F6")
+            self.assertTrue(any(binding == "F6" for binding, _ in FakeHotkey.registered))
+            page._cards[0]._play_btn.click()
+            self.assertEqual(audio.played[-1], ("s1", str(sound_path)))
+            self.assertEqual(page._media_title.text(), "Сейчас: Бип")
+            self.assertEqual(page._media_pause_btn.text(), "")
+            self.assertEqual(page._media_pause_btn.toolTip(), "Пауза")
+            self.assertTrue(page._media_seek_slider.isEnabled())
+            self.assertEqual(page._media_duration_label.text(), "0:12")
+            self.assertEqual(page._media_position_label.text(), "0:00")
+            self.assertEqual(page._media_seek_slider.value(), 0)
+            audio.position = 6.0
+            page._update_media_progress()
+            self.assertEqual(page._media_seek_slider.value(), 500)
+            self.assertEqual(page._media_position_label.text(), "0:06")
+            page._on_seek_started()
+            page._on_seek_finished(0.5)
+            self.assertEqual(audio.seek_calls, [0.5])
+            self.assertEqual(page._media_seek_slider.value(), 500)
+            self.assertEqual(page._media_position_label.text(), "0:06")
+            page._media_pause_btn.click()
+            self.assertTrue(audio.paused)
+            self.assertEqual(page._media_title.text(), "Пауза: Бип")
+            self.assertEqual(page._media_pause_btn.toolTip(), "Продолжить")
+            page._media_pause_btn.click()
+            self.assertFalse(audio.paused)
+            self.assertEqual(page._media_title.text(), "Сейчас: Бип")
+            self.assertEqual(page._media_pause_btn.toolTip(), "Пауза")
+            page._media_next_btn.click()
+            self.assertEqual(audio.played[-1][0], "s2")
+            self.assertEqual(page._media_title.text(), "Сейчас: Бум")
+            page._media_prev_btn.click()
+            self.assertEqual(audio.played[-1][0], "s1")
+            page._media_volume_down_btn.click()
+            self.assertEqual(page.current_self_db(), -6)
+            self.assertEqual(page._media_volume_label.text(), "-6 дБ")
+            self.assertEqual(page.config.settings()["soundpad_self_db"], -6)
+            page._media_volume_up_btn.click()
+            self.assertEqual(page.current_self_db(), -3)
+            self.assertEqual(page._media_volume_label.text(), "-3 дБ")
+            page.stop_all()
+            self.assertEqual(audio.stopped, 1)
+            self.assertEqual(page._media_title.text(), "Ничего не воспроизводится")
+            self.assertEqual(page._media_position_label.text(), "0:00")
+            self.assertEqual(page._media_duration_label.text(), "0:00")
+            self.assertEqual(page._media_seek_slider.value(), 0)
+            page.set_sound_hotkey("s2", "F6")
+            self.assertNotIn("hotkey", next(s for s in page._sounds if s["id"] == "s2"))
+            page.set_sound_hotkey("s2", "Ctrl+Shift+1")
+            self.assertEqual(
+                next(s for s in page._sounds if s["id"] == "s2").get("hotkey"), "Ctrl+Shift+1"
+            )
+            page.set_sound_hotkey("s2", "не клавиша")
+            self.assertEqual(
+                next(s for s in page._sounds if s["id"] == "s2").get("hotkey"), "Ctrl+Shift+1"
+            )
+            page.remove_sound("s1")
+            self.assertEqual([s["id"] for s in page._sounds], ["s2"])
+            self.assertEqual(audio.removed, ["s1"])
+
+    def test_sound_name_inline_rename_saves_and_updates_media_title(self):
+        tmp = tempfile.mkdtemp(prefix="slotar-sounds-")
+        sound_path = Path(tmp) / "beep.wav"
+        sound_path.write_bytes(b"RIFF")
+        audio = FakeAudioService()
+
+        class FakeHotkey:
+            def register(self, binding, callback):
+                return True, ""
+
+            def unregister(self):
+                pass
+
+        with mock.patch("ui.pages.soundpad_page.GlobalHotkey", FakeHotkey):
+            page, _ = self._make_page(
+                audio=audio,
+                soundpad=[{"id": "s1", "name": "Бип", "path": str(sound_path)}],
+            )
+            self.assertFalse(page._cards[0]._play_btn.text())
+            self.assertFalse(page._cards[0]._play_btn.icon().isNull())
+            self.assertEqual(page._cards[0]._name_edit.text(), "Бип")
+            page._cards[0]._play_btn.click()
+            self.assertEqual(page._media_title.text(), "Сейчас: Бип")
+            card = page._cards[0]
+            card._name_edit.setText("Новое имя")
+            card._emit_name()
+            self.assertEqual(page._sounds[0]["name"], "Новое имя")
+            self.assertEqual(page.config.settings()["soundpad"][0]["name"], "Новое имя")
+            self.assertEqual(page._media_title.text(), "Сейчас: Новое имя")
+            card._name_edit.setText("   ")
+            card._emit_name()
+            self.assertEqual(card._name_edit.text(), "Новое имя")
+            self.assertEqual(page._sounds[0]["name"], "Новое имя")
+
+    def test_settings_dialog_two_tabs_audio_settings_and_global_hotkeys(self):
+        class FakeHotkey:
+            registered = []
+
+            def register(self, binding, callback):
+                FakeHotkey.registered.append((binding, callback))
+                return True, ""
+
+            def unregister(self):
+                pass
+
+        with mock.patch("ui.pages.soundpad_page.GlobalHotkey", FakeHotkey):
+            page, audio = self._make_page()
+            dialog = page._create_settings_dialog()
+            self.assertEqual(dialog.tabs.count(), 2)
+            self.assertEqual(dialog.tabs.tabText(0), "Настройки")
+            self.assertEqual(dialog.tabs.tabText(1), "Горячие клавиши")
+            self.assertEqual(dialog.mic_db_combo.currentText(), "0 дБ")
+            self.assertEqual(dialog.self_db_combo.currentText(), "-3 дБ")
+            self.assertEqual(
+                dialog.mic_db_combo.findText("+6 дБ") >= 0, True
+            )
+            dialog.mic_db_combo.setCurrentIndex(dialog.mic_db_combo.findData(6))
+            self.assertEqual(page.current_mic_db(), 6)
+            self.assertEqual(page.config.settings()["soundpad_mic_db"], 6)
+            dialog.self_db_combo.setCurrentIndex(dialog.self_db_combo.findData(-6))
+            self.assertEqual(page.current_self_db(), -6)
+            self.assertEqual(page.config.settings()["soundpad_self_db"], -6)
+            dialog.mic_device_combo.setCurrentIndex(1)
+            self.assertEqual(page._mic_device_combo.currentIndex(), 1)
+            self.assertEqual(page.config.settings()["soundpad_mic_device"], "Микрофон (ME6S)")
+
+            from PySide6.QtCore import Qt
+
+            buttons = dialog.hotkey_buttons
+            self.assertEqual(set(buttons), {"play", "pause", "stop", "prev", "next"})
+            self.assertEqual(buttons["pause"].text(), "Назначить клавишу")
+            buttons["pause"].click()
+            self.assertTrue(buttons["pause"].is_capturing())
+            self.assertEqual(buttons["pause"].text(), "Выберите клавишу…")
+            self._press_key(buttons["pause"], Qt.Key_Insert)
+            self.assertFalse(buttons["pause"].is_capturing())
+            self.assertEqual(buttons["pause"].text(), "Ins")
+            self.assertEqual(page.control_hotkey_value("pause"), "Ins")
+            self.assertEqual(
+                page.config.settings()["soundpad_control_hotkeys"]["pause"], "Ins"
+            )
+            self.assertTrue(any(binding == "Ins" for binding, _ in FakeHotkey.registered))
+
+            buttons["next"].click()
+            self._press_key(buttons["next"], Qt.Key_Insert)
+            self.assertEqual(page.control_hotkey_value("next"), "")
+            self.assertEqual(buttons["next"].text(), "Назначить клавишу")
+
+            buttons["prev"].click()
+            self._press_key(buttons["prev"], Qt.Key_MediaPlay)
+            self.assertTrue(buttons["prev"].is_capturing())
+            self._press_key(buttons["prev"], Qt.Key_Escape)
+            self.assertFalse(buttons["prev"].is_capturing())
+            self.assertEqual(buttons["prev"].text(), "Назначить клавишу")
+
+            buttons["pause"].click()
+            self.assertEqual(buttons["pause"].text(), "Выберите клавишу…")
+            self._press_key(buttons["pause"], Qt.Key_Backspace)
+            self.assertEqual(page.control_hotkey_value("pause"), "")
+            self.assertEqual(buttons["pause"].text(), "Назначить клавишу")
+            dialog.close()
+
+    def test_sound_card_hotkey_button_binds_by_pressing_insert(self):
+        from PySide6.QtCore import Qt
+
+        tmp = tempfile.mkdtemp(prefix="slotar-sounds-")
+        sound_path = Path(tmp) / "beep.wav"
+        sound_path.write_bytes(b"RIFF")
+        audio = FakeAudioService()
+
+        class FakeHotkey:
+            registered = []
+
+            def register(self, binding, callback):
+                FakeHotkey.registered.append((binding, callback))
+                return True, ""
+
+            def unregister(self):
+                pass
+
+        with mock.patch("ui.pages.soundpad_page.GlobalHotkey", FakeHotkey):
+            page, _ = self._make_page(
+                audio=audio,
+                soundpad=[{"id": "s1", "name": "Бип", "path": str(sound_path)}],
+            )
+            button = page._cards[0]._hotkey_button
+            self.assertEqual(button.text(), "Назначить клавишу")
+            button.click()
+            self.assertEqual(button.text(), "Выберите клавишу…")
+            self._press_key(button, Qt.Key_Insert)
+            self.assertEqual(button.text(), "Ins")
+            self.assertEqual(button.hotkey_text(), "Ins")
+            self.assertEqual(page._sounds[0].get("hotkey"), "Ins")
+            self.assertEqual(page.config.settings()["soundpad"][0].get("hotkey"), "Ins")
+            self.assertTrue(any(binding == "Ins" for binding, _ in FakeHotkey.registered))
+
+    def test_control_hotkey_actions_play_pause_next_and_stop(self):
+        tmp = tempfile.mkdtemp(prefix="slotar-sounds-")
+        sound_path = Path(tmp) / "beep.wav"
+        sound_path.write_bytes(b"RIFF")
+        audio = FakeAudioService()
+
+        class FakeHotkey:
+            def register(self, binding, callback):
+                return True, ""
+
+            def unregister(self):
+                pass
+
+        with mock.patch("ui.pages.soundpad_page.GlobalHotkey", FakeHotkey):
+            page, _ = self._make_page(
+                audio=audio,
+                soundpad=[
+                    {"id": "s1", "name": "Бип", "path": str(sound_path)},
+                    {"id": "s2", "name": "Бум", "path": str(sound_path)},
+                ],
+                soundpad_control_hotkeys={"pause": "Ins", "next": "PgDown", "stop": "End"},
+            )
+            page._on_control_hotkey("play")
+            self.assertEqual(audio.played[-1][0], "s1")
+            page._on_control_hotkey("next")
+            self.assertEqual(audio.played[-1][0], "s2")
+            page._on_control_hotkey("pause")
+            self.assertTrue(audio.paused)
+            self.assertEqual(page._media_title.text(), "Пауза: Бум")
+            page._on_control_hotkey("pause")
+            self.assertFalse(audio.paused)
+            page._on_control_hotkey("stop")
+            self.assertEqual(audio.stopped, 1)
+            self.assertEqual(page._media_title.text(), "Ничего не воспроизводится")
+
+    def test_shutdown_restores_and_calls_service_once(self):
+        page, audio = self._make_page()
+        page._mic_switch.setChecked(True)
+        page.shutdown()
+        self.assertTrue(audio.shutdown_called)
+        self.assertFalse(page._mic_switch.isChecked())
+        page.shutdown()
+        self.assertTrue(audio.shutdown_called)
 
 
 if __name__ == "__main__":

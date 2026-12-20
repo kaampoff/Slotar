@@ -60,6 +60,8 @@ Name: "{userappdata}\{#MyAppName}\updates"; Permissions: users-modify; Flags: un
 
 [Files]
 Source: "{#MyAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Драйвер VB-Audio Virtual Cable всегда входит в установщик (тихая установка ниже).
+Source: "..\native\vbcable\*"; DestDir: "{app}\native\vbcable"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar - ХАБ приложений и игр"
@@ -67,6 +69,8 @@ Name: "{group}\Удалить {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar - ХАБ приложений и игр"; Tasks: desktopicon
 
 [Run]
+; Тихая установка драйвера VB-Audio Virtual Cable, если аудиоустройство CABLE Input отсутствует.
+Filename: "{app}\native\vbcable\VBCABLE_Setup_x64.exe"; Parameters: "-i -h"; WorkingDir: "{app}\native\vbcable"; Flags: runhidden waituntilterminated; Check: NeedsVBCable; StatusMsg: "Устанавливаем виртуальный аудиокабель VB-Audio…"
 ; Тихая регистрация задачи Планировщика Windows с наивысшими правами (без UAC при входе).
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-autostart"; Flags: runhidden waituntilterminated; Tasks: autostart; StatusMsg: "Настраиваем автозапуск Slotar…"
 ; Обычный запуск после установки в интерактивном режиме (с правами установщика, без ошибки 740).
@@ -81,4 +85,26 @@ Filename: "schtasks.exe"; Parameters: "/Delete /TN ""Slotar Autostart"" /F"; Fla
 function IsUpdateRestart(): Boolean;
 begin
   Result := ExpandConstant('{param:RESTART|0}') = '1';
+end;
+
+function CableInputDevicePresent(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec(
+    'powershell.exe',
+    '-NoProfile -ExecutionPolicy Bypass -Command "$r = Get-ChildItem ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render'' -ErrorAction SilentlyContinue | ForEach-Object { $p = Join-Path $_.PSPath ''Properties''; if (Test-Path $p) { (Get-ItemProperty $p).PSObject.Properties.Value } }; if ($r -match ''CABLE Input'') { exit 0 } else { exit 1 }"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode
+  );
+  Result := Result and (ResultCode = 0);
+end;
+
+function NeedsVBCable(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\native\vbcable\VBCABLE_Setup_x64.exe')) and not CableInputDevicePresent();
+end;
+
+function VBCableSetupExists(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\native\vbcable\VBCABLE_Setup_x64.exe'));
 end;

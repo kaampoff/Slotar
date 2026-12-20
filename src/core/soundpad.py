@@ -78,14 +78,22 @@ def normalize_sounds(items: Any) -> list[dict[str, str]]:
             continue
         seen.add(sound_id)
         name = str(raw.get("name") or "").strip() or Path(path).stem
-        result.append({"id": sound_id, "name": name[:64], "path": path})
+        hotkey = str(raw.get("hotkey") or "").strip()[:64]
+        item = {"id": sound_id, "name": name[:64], "path": path}
+        if hotkey:
+            item["hotkey"] = hotkey
+        result.append(item)
     return result
 
 
-def make_sound(path: str, name: str = "") -> dict[str, str]:
+def make_sound(path: str, name: str = "", hotkey: str = "") -> dict[str, str]:
     clean_path = str(path or "").strip()
-    return {
+    item = {
         "id": f"sound-{uuid.uuid4().hex[:8]}",
         "name": (str(name or "").strip() or Path(clean_path).stem)[:64],
         "path": clean_path,
     }
+    clean_hotkey = str(hotkey or "").strip()[:64]
+    if clean_hotkey:
+        item["hotkey"] = clean_hotkey
+    return item

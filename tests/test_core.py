@@ -566,7 +566,7 @@ class SoundpadTests(unittest.TestCase):
 
         items = normalize_sounds(
             [
-                {"id": "a", "name": "Первый", "path": r"C:\sounds\a.wav"},
+                {"id": "a", "name": "Первый", "path": r"C:\sounds\a.wav", "hotkey": "F6"},
                 {"id": "a", "name": "Дубль", "path": r"C:\sounds\b.wav"},
                 {"name": "", "path": r"C:\sounds\chimes.wav"},
                 {"path": ""},
@@ -575,6 +575,7 @@ class SoundpadTests(unittest.TestCase):
         )
         self.assertEqual(len(items), 2)
         self.assertEqual(items[0]["name"], "Первый")
+        self.assertEqual(items[0]["hotkey"], "F6")
         self.assertEqual(items[1]["name"], "chimes")
         self.assertTrue(items[1]["id"].startswith("sound-"))
 
@@ -707,32 +708,30 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(len(restart_lines), 1)
         self.assertIn("runascurrentuser", restart_lines[0])
 
-    def test_installer_has_no_vb_cable_download_or_bundle(self):
+    def test_installer_bundles_and_installs_vb_cable_silently(self):
         text = (ROOT / "installer" / "Slotar.iss").read_text(encoding="utf-8")
-        build_text = (ROOT / "build.py").read_text(encoding="utf-8")
-        for forbidden in (
-            "VBCable",
-            "VBCABLE",
-            "vbcable",
-            "VB-Cable",
-            "VB-Audio",
-            "виртуальный кабель",
-        ):
-            self.assertNotIn(forbidden, text)
-            self.assertNotIn(forbidden, build_text)
+        self.assertIn(r"..\native\vbcable\*", text)
+        self.assertIn(r"{app}\native\vbcable", text)
+        self.assertIn("VBCABLE_Setup_x64.exe", text)
+        self.assertIn('"-i -h"', text)
+        self.assertIn("NeedsVBCable", text)
+        self.assertIn("runhidden", text)
+        self.assertIn("CABLE Input", text)
 
 
 class BuildTests(unittest.TestCase):
-    def test_build_does_not_prepare_vb_cable(self):
+    def test_build_prepares_vb_cable_and_bundles_it(self):
         import build
 
-        self.assertFalse(hasattr(build, "VBCABLE_URL"))
-        self.assertFalse(hasattr(build, "VBCABLE_SHA256"))
-        self.assertFalse(hasattr(build, "prepare_vbcable_archive"))
+        self.assertIn("vb-audio.com", build.VBCABLE_URL)
+        self.assertTrue(hasattr(build, "prepare_vbcable_files"))
+        self.assertTrue(hasattr(build, "VBCABLE_SHA256"))
         build_text = (ROOT / "build.py").read_text(encoding="utf-8")
-        self.assertNotIn("VBCABLE", build_text)
-        self.assertNotIn("vbcable", build_text)
-        self.assertNotIn("prepare_vbcable_archive", build_text)
+        self.assertIn("prepare_vbcable_files()", build_text)
+        self.assertIn("native/vbcable", build_text)
+        self.assertIn("--add-data", build_text)
+        gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("native/vbcable", gitignore)
 
 
 class ReleaseScriptTests(unittest.TestCase):

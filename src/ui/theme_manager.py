@@ -229,6 +229,10 @@ QFrame#ServerCard { background-color: $panel_alt; border: 1px solid $border; bor
 QFrame#DiskRow { background-color: $panel; border: 1px solid $border; border-radius: 10px; }
 QDialog { background-color: $bg; }
 QWidget#DialogBody { background-color: $bg; }
+QTabWidget::pane { border: 1px solid $border; border-radius: 12px; background-color: $panel; top: -1px; }
+QTabBar::tab { background: transparent; color: $text_muted; padding: 8px 16px; border: 1px solid transparent; border-top-left-radius: 10px; border-top-right-radius: 10px; font-weight: 600; }
+QTabBar::tab:selected { background-color: $panel; color: $text; border-color: $border; }
+QTabBar::tab:hover { color: $text; }
 QLabel#DialogTitle { font-family: "$font_display"; font-size: 20px; font-weight: 700; color: $text; }
 QLabel#ThemeActive { color: $accent; font-size: 12px; font-weight: 600; }
 QLabel#FieldLabel { color: $text_muted; font-size: 12px; font-weight: 500; }

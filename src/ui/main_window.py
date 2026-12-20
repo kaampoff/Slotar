@@ -776,6 +776,10 @@ class MainWindow(QMainWindow):
 
     def _quit_for_update(self) -> None:
         log.info("Завершение работы для установки обновления")
+        try:
+            self.soundpad_page.shutdown()
+        except Exception:
+            pass
         self._save_geometry()
         self._force_quit = True
         self._tick_timer.stop()
@@ -1760,6 +1764,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         if self._force_quit:
+            try:
+                self.soundpad_page.shutdown()
+            except Exception:
+                pass
             self._save_geometry()
             event.accept()
             return
@@ -1777,11 +1785,19 @@ class MainWindow(QMainWindow):
                     4200,
                 )
             return
+        try:
+            self.soundpad_page.shutdown()
+        except Exception:
+            pass
         event.accept()
         QApplication.instance().quit()
 
     def quit_application(self) -> None:
         self._force_quit = True
+        try:
+            self.soundpad_page.shutdown()
+        except Exception:
+            pass
         self._save_geometry()
         self._tick_timer.stop()
         if self._tray is not None:

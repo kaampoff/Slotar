@@ -166,6 +166,7 @@ def main() -> int:
     window = MainWindow(config, instance=instance, start_minimized=start_minimized)
     instance.message_received.connect(window.handle_instance_message)
     qt_app.aboutToQuit.connect(window._save_geometry)
+    qt_app.aboutToQuit.connect(window.soundpad_page.shutdown)
     qt_app.aboutToQuit.connect(loglib.stop_watchdog)
     qt_app.aboutToQuit.connect(lambda: log.info("Slotar завершает работу"))
     window.begin(start_minimized=start_minimized)

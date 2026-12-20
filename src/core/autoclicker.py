@@ -218,6 +218,20 @@ MSG_T = type("MSG", (ctypes.Structure,), {
 })
 
 
+_HOTKEY_ID_LOCK = threading.Lock()
+_NEXT_HOTKEY_ID = 0x5A01
+
+
+def _allocate_hotkey_id() -> int:
+    global _NEXT_HOTKEY_ID
+    with _HOTKEY_ID_LOCK:
+        value = _NEXT_HOTKEY_ID
+        _NEXT_HOTKEY_ID += 1
+        if _NEXT_HOTKEY_ID > 0xBFFF:
+            _NEXT_HOTKEY_ID = 0x5A01
+        return value
+
+
 class GlobalHotkey:
     """Глобальная горячая клавиша через RegisterHotKey в отдельном потоке."""
 
@@ -229,6 +243,7 @@ class GlobalHotkey:
         self._ok = False
         self._error = ""
         self._hotkey = ""
+        self._hotkey_id = _allocate_hotkey_id()
 
     def register(self, hotkey: str, callback: Callable[[], None]) -> tuple[bool, str]:
         self.unregister()
@@ -241,7 +256,12 @@ class GlobalHotkey:
             self._ok = False
             self._error = ""
             self._ready = threading.Event()
-            thread = threading.Thread(target=self._run, args=(mods, vk, callback), name="slotar-hotkey", daemon=True)
+            thread = threading.Thread(
+                target=self._run,
+                args=(mods, vk, callback, self._hotkey_id),
+                name="slotar-hotkey",
+                daemon=True,
+            )
             self._thread = thread
             thread.start()
         if not self._ready.wait(timeout=1.5):
@@ -264,11 +284,11 @@ class GlobalHotkey:
                     pass
             thread.join(timeout=0.5)
 
-    def _run(self, mods: int, vk: int, callback: Callable[[], None]) -> None:
+    def _run(self, mods: int, vk: int, callback: Callable[[], None], hotkey_id: int) -> None:
         tid = kernel32.GetCurrentThreadId()
         with self._lock:
             self._thread_id = tid
-        ok = bool(user32.RegisterHotKey(None, 0x5A01, mods | MOD_NOREPEAT, vk))
+        ok = bool(user32.RegisterHotKey(None, hotkey_id, mods | MOD_NOREPEAT, vk))
         with self._lock:
             self._ok = ok
             if not ok:
@@ -283,13 +303,13 @@ class GlobalHotkey:
                 ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
                 if ret <= 0:
                     break
-                if msg.message == WM_HOTKEY:
+                if msg.message == WM_HOTKEY and int(msg.wParam) == int(hotkey_id):
                     try:
                         callback()
                     except Exception:
                         pass
         finally:
             try:
-                user32.UnregisterHotKey(None, 0x5A01)
+                user32.UnregisterHotKey(None, hotkey_id)
             except Exception:
                 pass

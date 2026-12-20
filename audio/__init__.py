@@ -1,26 +1,33 @@
-"""Независимый аудиомодуль Slotar (без GUI и без установки APO)."""
-from audio.decoder import AudioData, DecodeError, decode_audio
-from audio.diagnostics import AudioDiagnostics, read_diagnostics
-from audio.engine import AudioEngine, PreparedAudio
-from audio.playback import PlaybackController
-from audio.resampler import convert_channels, fit_audio, resample_linear, sanitize_samples
-from audio.shared_memory import SharedAudioBuffer, SharedAudioHeader, SharedMemoryError, mapping_name
+"""Аудиомодуль встроенного саундпада Slotar: VB-Cable, два потока и микшер."""
+from audio.audio_devices import (
+    AudioDeviceInfo,
+    AudioEndpointInfo,
+    CableStatus,
+    cable_status,
+    default_headphones,
+    default_microphone,
+    list_headphones,
+    list_physical_microphones,
+)
+from audio.default_microphone import DefaultMicrophoneError, DefaultMicrophoneRouter
+from audio.soundpad_mixer import SoundpadAudioError, SoundpadMixer, load_sound_file, mix_microphone
+from audio.soundpad_service import SoundpadAudioService, SoundpadServiceError
 
 __all__ = [
-    "AudioData",
-    "AudioDiagnostics",
-    "AudioEngine",
-    "DecodeError",
-    "PlaybackController",
-    "PreparedAudio",
-    "SharedAudioBuffer",
-    "SharedAudioHeader",
-    "SharedMemoryError",
-    "convert_channels",
-    "decode_audio",
-    "fit_audio",
-    "mapping_name",
-    "read_diagnostics",
-    "resample_linear",
-    "sanitize_samples",
+    "AudioDeviceInfo",
+    "AudioEndpointInfo",
+    "CableStatus",
+    "DefaultMicrophoneError",
+    "DefaultMicrophoneRouter",
+    "SoundpadAudioError",
+    "SoundpadAudioService",
+    "SoundpadMixer",
+    "SoundpadServiceError",
+    "cable_status",
+    "default_headphones",
+    "default_microphone",
+    "list_headphones",
+    "list_physical_microphones",
+    "load_sound_file",
+    "mix_microphone",
 ]

@@ -15,6 +15,7 @@ installer/Output/
 .release_state.json
 *.log
 apo-local/
+native/vbcable/
 
 # IDE / OS
 .idea/

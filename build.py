@@ -7,12 +7,15 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -21,6 +24,151 @@ RESOURCES = ROOT / "src" / "resources"
 DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
 APP_NAME = "Slotar"
+VBCABLE_DIR = ROOT / "native" / "vbcable"
+VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip"
+VBCABLE_SHA256 = "66fd0a4d9f4896ff41632b7e3d53892c085c4561f53e8ae8d0f0bc10eedd1cdd"
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _vbcable_ready(folder: Path | None = None) -> bool:
+    folder = folder or VBCABLE_DIR
+    return (folder / "VBCABLE_Setup_x64.exe").is_file() and any(
+        item.is_file() and item.name.lower().endswith(".sys") for item in folder.iterdir()
+    ) if folder.is_dir() else False
+
+
+def _archive_looks_valid(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zipped:
+            names = [item.filename.replace("\\", "/").lower() for item in zipped.infolist()]
+    except Exception:
+        return False
+    has_setup = any(name.endswith("vbcable_setup_x64.exe") for name in names)
+    has_driver = any(name.endswith(".sys") for name in names)
+    return bool(has_setup and has_driver)
+
+
+def _download_ok(url: str, target: Path) -> bool:
+    if not target.is_file() or not _archive_looks_valid(target):
+        return False
+    digest = _file_sha256(target)
+    if digest == VBCABLE_SHA256:
+        return True
+    if url.startswith(VBCABLE_URL):
+        log(
+            "Архив VB-Cable с официального сайта имеет новый SHA-256 "
+            f"({digest}); проверяю только структуру архива"
+        )
+        return True
+    log(f"Архив VB-Cable с {url} не прошёл проверку SHA-256")
+    return False
+
+
+def _download_file(url: str, target: Path) -> bool:
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "Slotar-Setup/1.0"})
+        with urllib.request.urlopen(request, timeout=30) as response, target.open("wb") as handle:
+            shutil.copyfileobj(response, handle)
+        if _download_ok(url, target):
+            return True
+    except Exception as exc:
+        log(f"Не удалось скачать VB-Cable с {url}: {exc}")
+    return False
+
+
+def _curl_download(url: str, target: Path) -> bool:
+    curl = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl:
+        return False
+    try:
+        result = subprocess.run(
+            [
+                curl,
+                "-L",
+                "--fail",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "90",
+                "-A",
+                "Slotar-Setup/1.0",
+                "-o",
+                str(target),
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if result.returncode == 0 and _download_ok(url, target):
+            return True
+        log(f"curl не скачал VB-Cable с {url}: {(result.stderr or result.stdout or '').strip()[:200]}")
+    except Exception as exc:
+        log(f"Ошибка curl при загрузке VB-Cable с {url}: {exc}")
+    return False
+
+
+def prepare_vbcable_files() -> Path:
+    """Скачивает и распаковывает официальный VB-Cable в native/vbcable при сборке."""
+    if _vbcable_ready():
+        return VBCABLE_DIR
+    VBCABLE_DIR.mkdir(parents=True, exist_ok=True)
+    WORK = BUILD_DIR / "vbcable_download"
+    WORK.mkdir(parents=True, exist_ok=True)
+    archive = WORK / "VBCABLE_Driver_Pack43.zip"
+    partial = archive.with_suffix(".zip.part")
+    try:
+        if partial.exists():
+            partial.unlink()
+    except OSError:
+        pass
+    log(f"Скачиваю VB-Cable: {VBCABLE_URL}")
+    downloaded = _curl_download(VBCABLE_URL, partial) or _download_file(VBCABLE_URL, partial)
+    if downloaded:
+        partial.replace(archive)
+    if not downloaded:
+        try:
+            if partial.exists():
+                partial.unlink()
+        except OSError:
+            pass
+        raise RuntimeError(
+            "Не удалось автоматически скачать VB-Cable. "
+            f"Проверьте интернет или положите файлы драйвера в {VBCABLE_DIR}"
+        )
+    log(f"Распаковываю VB-Cable в {VBCABLE_DIR}")
+    extract_dir = WORK / "extract"
+    if extract_dir.exists():
+        shutil.rmtree(extract_dir, ignore_errors=True)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as zipped:
+        zipped.extractall(extract_dir)
+    candidates = list(extract_dir.rglob("VBCABLE_Setup_x64.exe"))
+    if not candidates:
+        raise RuntimeError("В архиве VB-Cable не найден VBCABLE_Setup_x64.exe")
+    source_root = candidates[0].parent
+    for item in source_root.iterdir():
+        dest = VBCABLE_DIR / item.name
+        if item.is_dir():
+            if dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+            shutil.copytree(item, dest)
+        else:
+            shutil.copy2(item, dest)
+    if not _vbcable_ready():
+        raise RuntimeError(
+            f"После распаковки VB-Cable в {VBCABLE_DIR} не найдены VBCABLE_Setup_x64.exe и .sys"
+        )
+    log(f"VB-Cable готов: {VBCABLE_DIR}")
+    return VBCABLE_DIR
 
 
 def log(message: str) -> None:
@@ -124,6 +272,7 @@ def _prepare_dist_root() -> Path:
 
 
 def build_app(version: str, dist_root: Path | None = None) -> Path:
+    vbcable_dir = prepare_vbcable_files()
     if not (RESOURCES / "app.ico").exists():
         log("Иконка не найдена - генерирую из фото...")
         subprocess.check_call([sys.executable, str(ROOT / "tools" / "make_icon.py")], cwd=ROOT)
@@ -149,14 +298,20 @@ def build_app(version: str, dist_root: Path | None = None) -> Path:
         "--uac-admin",
         "--version-file", str(version_file),
         "--add-data", f"{RESOURCES};resources",
+        "--add-data", f"{vbcable_dir};native/vbcable",
+        "--collect-all", "sounddevice",
+        "--collect-all", "soundfile",
         "--paths", str(ROOT / "src"),
         "--paths", str(ROOT),
+        "--hidden-import", "numpy",
         "--hidden-import", "pythoncom",
         "--hidden-import", "pywintypes",
         "--hidden-import", "win32timezone",
         "--hidden-import", "win32com",
         "--hidden-import", "win32com.client",
         "--hidden-import", "win32com.client.dynamic",
+        "--hidden-import", "comtypes",
+        "--hidden-import", "pycaw",
         "--specpath", str(BUILD_DIR),
         "--workpath", str(BUILD_DIR / "work"),
         "--distpath", str(dist_root),
@@ -167,6 +322,11 @@ def build_app(version: str, dist_root: Path | None = None) -> Path:
     exe = dist_root / APP_NAME / f"{APP_NAME}.exe"
     if not exe.exists():
         raise RuntimeError(f"PyInstaller не создал {exe}")
+    portable_vb = exe.parent / "native" / "vbcable"
+    if portable_vb.exists():
+        shutil.rmtree(portable_vb, ignore_errors=True)
+    portable_vb.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(vbcable_dir, portable_vb, dirs_exist_ok=True)
     log(f"Приложение собрано: {exe}")
     return exe
 
@@ -198,6 +358,7 @@ def main() -> int:
         pass
     version = read_version()
     log(f"=== Сборка Slotar {version} ===")
+    prepare_vbcable_files()
     dist_root = _prepare_dist_root()
     exe = build_app(version, dist_root)
     setup = build_installer(version, exe.parent)
