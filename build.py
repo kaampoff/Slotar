@@ -12,6 +12,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -20,6 +23,10 @@ RESOURCES = ROOT / "src" / "resources"
 DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
 APP_NAME = "Slotar"
+VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip"
+VBCABLE_FALLBACK_URL = "https://raw.githubusercontent.com/rvabrady/VBAudioCable/master/VBCABLE_Driver_Pack43.zip"
+VBCABLE_SHA256 = "66fd0a4d9f4896ff41632b7e3d53892c085c4561f53e8ae8d0f0bc10eedd1cdd"
+VBCABLE_CACHE = BUILD_DIR / "vbcable" / "VBCABLE_Driver_Pack43.zip"
 
 
 def log(message: str) -> None:
@@ -27,6 +34,90 @@ def log(message: str) -> None:
         print(message, flush=True)
     except UnicodeEncodeError:
         print(message.encode("ascii", errors="replace").decode("ascii"), flush=True)
+
+
+def _file_sha256(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _valid_vbcable_archive(path: Path, *, verify_hash: bool = True) -> bool:
+    if not path.is_file() or path.stat().st_size < 100_000:
+        return False
+    if verify_hash and _file_sha256(path) != VBCABLE_SHA256:
+        return False
+    try:
+        with zipfile.ZipFile(path) as zipped:
+            names = {name.lower() for name in zipped.namelist()}
+    except (OSError, zipfile.BadZipFile):
+        return False
+    return "vbcable_setup_x64.exe" in names
+
+
+def prepare_vbcable_archive() -> Path | None:
+    """Скачивает официальный архив VB-Cable при сборке, чтобы установщик не зависел от сети."""
+    if _valid_vbcable_archive(VBCABLE_CACHE):
+        log(f"Архив VB-Cable уже подготовлен: {VBCABLE_CACHE}")
+        return VBCABLE_CACHE
+    VBCABLE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    temp = VBCABLE_CACHE.with_suffix(".zip.part")
+    try:
+        if temp.exists():
+            temp.unlink()
+    except OSError:
+        pass
+
+    urls = [VBCABLE_URL, VBCABLE_FALLBACK_URL]
+    curl = shutil.which("curl.exe") or shutil.which("curl")
+    if curl:
+        for url in urls:
+            log(f"Скачиваю VB-Audio Virtual Cable для установщика (curl): {url}")
+            if temp.exists():
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
+            result = subprocess.run(
+                [
+                    curl, "-L", "--fail", "--connect-timeout", "10", "--max-time", "30",
+                    "-A", "Slotar-Setup/1.0", "-o", str(temp), url,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if result.returncode == 0 and _valid_vbcable_archive(temp):
+                temp.replace(VBCABLE_CACHE)
+                log(f"VB-Cable скачан: {VBCABLE_CACHE} ({VBCABLE_CACHE.stat().st_size} байт)")
+                return VBCABLE_CACHE
+            log(f"Не удалось скачать с {url}: {(result.stderr or result.stdout or '').strip()[:200]}")
+
+    log("Скачиваю VB-Audio Virtual Cable для установщика (Python)...")
+    for url in urls:
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "Slotar-Setup/1.0"})
+            with urllib.request.urlopen(request, timeout=30) as response, temp.open("wb") as handle:
+                shutil.copyfileobj(response, handle)
+            if _valid_vbcable_archive(temp):
+                temp.replace(VBCABLE_CACHE)
+                log(f"VB-Cable скачан: {VBCABLE_CACHE} ({VBCABLE_CACHE.stat().st_size} байт)")
+                return VBCABLE_CACHE
+            log(f"Архив VB-Cable с {url} не прошёл проверку SHA-256 или структуры")
+        except Exception as exc:
+            log(f"Не удалось скачать VB-Cable с {url}: {exc}")
+    try:
+        if temp.exists():
+            temp.unlink()
+    except OSError:
+        pass
+    log("Не удалось скачать VB-Cable: установщик будет собран без автоматической установки кабеля.")
+    return None
 
 
 def read_version() -> str:
@@ -178,11 +269,13 @@ def build_installer(version: str, app_dir: Path | None = None) -> Path | None:
     if not iss.exists():
         raise RuntimeError(f"Не найден файл установщика: {iss}")
     source_dir = Path(app_dir) if app_dir else (DIST_DIR / APP_NAME)
+    vbcable_zip = prepare_vbcable_archive()
     log(f"Сборка установщика Inno Setup ({iscc})...")
-    subprocess.check_call(
-        [iscc, f"/DMyAppVersion={version}", f"/DMyAppDir={source_dir}", str(iss)],
-        cwd=ROOT,
-    )
+    cmd = [iscc, f"/DMyAppVersion={version}", f"/DMyAppDir={source_dir}"]
+    if vbcable_zip is not None:
+        cmd.append(f"/DVBCableZip={vbcable_zip}")
+    cmd.append(str(iss))
+    subprocess.check_call(cmd, cwd=ROOT)
     setup = ROOT / "installer" / "Output" / "SlotarSetup.exe"
     if not setup.exists():
         raise RuntimeError(f"Inno Setup не создал {setup}")
