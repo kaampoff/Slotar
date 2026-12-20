@@ -707,39 +707,32 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(len(restart_lines), 1)
         self.assertIn("runascurrentuser", restart_lines[0])
 
-    def test_installer_uses_bundled_vb_cable_without_runtime_download(self):
+    def test_installer_has_no_vb_cable_download_or_bundle(self):
         text = (ROOT / "installer" / "Slotar.iss").read_text(encoding="utf-8")
         build_text = (ROOT / "build.py").read_text(encoding="utf-8")
-        self.assertIn("Source: \"{#VBCableZip}\"", text)
-        self.assertNotIn("Flags: external download", text)
-        self.assertIn("VBCABLE_Setup_x64.exe", text)
-        self.assertIn("tar.exe", text)
-        self.assertIn('Parameters: "-i -h"', text)
-        self.assertIn("Tasks: vbcable", text)
-        self.assertIn("VBCABLE_URL", build_text)
-        self.assertIn("prepare_vbcable_archive", build_text)
-        self.assertIn("/DVBCableZip=", build_text)
+        for forbidden in (
+            "VBCable",
+            "VBCABLE",
+            "vbcable",
+            "VB-Cable",
+            "VB-Audio",
+            "виртуальный кабель",
+        ):
+            self.assertNotIn(forbidden, text)
+            self.assertNotIn(forbidden, build_text)
 
 
 class BuildTests(unittest.TestCase):
-    def test_vbcable_archive_validation(self):
+    def test_build_does_not_prepare_vb_cable(self):
         import build
 
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = Path(tmp) / "VBCABLE_Driver_Pack43.zip"
-            self.assertFalse(build._valid_vbcable_archive(archive, verify_hash=False))
-            with zipfile.ZipFile(archive, "w") as zipped:
-                zipped.writestr("VBCABLE_Setup_x64.exe", b"x" * 100)
-                zipped.writestr("VBCABLE_Setup.exe", b"y" * 100)
-            # Маленький архив не считается валидным из-за проверки размера.
-            self.assertFalse(build._valid_vbcable_archive(archive, verify_hash=False))
-            with zipfile.ZipFile(archive, "w") as zipped:
-                zipped.writestr("VBCABLE_Setup_x64.exe", b"x" * 120_000)
-            self.assertTrue(build._valid_vbcable_archive(archive, verify_hash=False))
-            # Без совпадения SHA-256 архив отклоняется.
-            self.assertFalse(build._valid_vbcable_archive(archive))
-            self.assertEqual(len(build.VBCABLE_SHA256), 64)
-            self.assertTrue(hasattr(build, "VBCABLE_FALLBACK_URL"))
+        self.assertFalse(hasattr(build, "VBCABLE_URL"))
+        self.assertFalse(hasattr(build, "VBCABLE_SHA256"))
+        self.assertFalse(hasattr(build, "prepare_vbcable_archive"))
+        build_text = (ROOT / "build.py").read_text(encoding="utf-8")
+        self.assertNotIn("VBCABLE", build_text)
+        self.assertNotIn("vbcable", build_text)
+        self.assertNotIn("prepare_vbcable_archive", build_text)
 
 
 class ReleaseScriptTests(unittest.TestCase):

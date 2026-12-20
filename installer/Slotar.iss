@@ -50,9 +50,6 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Ярлыки:"; Flags: checkedonce
 Name: "autostart"; Description: "Запускать Slotar при входе в Windows (рекомендуется)"; GroupDescription: "Автозапуск:"; Flags: checkedonce
-#ifdef VBCableZip
-Name: "vbcable"; Description: "Установить виртуальный кабель VB-Audio Virtual Cable для саундпада"; GroupDescription: "Саундпад:"; Flags: checkedonce
-#endif
 
 [Dirs]
 Name: "{userappdata}\{#MyAppName}"; Permissions: users-modify; Flags: uninsneveruninstall
@@ -63,9 +60,6 @@ Name: "{userappdata}\{#MyAppName}\updates"; Permissions: users-modify; Flags: un
 
 [Files]
 Source: "{#MyAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifdef VBCableZip
-Source: "{#VBCableZip}"; DestDir: "{tmp}\vbcable"; Flags: ignoreversion deleteafterinstall; Tasks: vbcable
-#endif
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar - ХАБ приложений и игр"
@@ -73,11 +67,6 @@ Name: "{group}\Удалить {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Slotar - ХАБ приложений и игр"; Tasks: desktopicon
 
 [Run]
-#ifdef VBCableZip
-; Распаковка встроенного архива VB-Cable и запуск его установщика (если выбран пункт саундпада).
-Filename: "{sys}\tar.exe"; Parameters: "-xf ""{tmp}\vbcable\VBCABLE_Driver_Pack43.zip"" -C ""{tmp}\vbcable"""; Flags: runhidden waituntilterminated; Tasks: vbcable; StatusMsg: "Распаковываем виртуальный кабель VB-Audio…"
-Filename: "{tmp}\vbcable\VBCABLE_Setup_x64.exe"; Parameters: "-i -h"; WorkingDir: "{tmp}\vbcable"; Flags: runhidden waituntilterminated; Tasks: vbcable; Check: VBCableSetupExists; StatusMsg: "Устанавливаем виртуальный кабель VB-Audio…"
-#endif
 ; Тихая регистрация задачи Планировщика Windows с наивысшими правами (без UAC при входе).
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--register-autostart"; Flags: runhidden waituntilterminated; Tasks: autostart; StatusMsg: "Настраиваем автозапуск Slotar…"
 ; Обычный запуск после установки в интерактивном режиме (с правами установщика, без ошибки 740).
@@ -92,9 +81,4 @@ Filename: "schtasks.exe"; Parameters: "/Delete /TN ""Slotar Autostart"" /F"; Fla
 function IsUpdateRestart(): Boolean;
 begin
   Result := ExpandConstant('{param:RESTART|0}') = '1';
-end;
-
-function VBCableSetupExists(): Boolean;
-begin
-  Result := FileExists(ExpandConstant('{tmp}\vbcable\VBCABLE_Setup_x64.exe'));
 end;

@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 try:
     from PySide6.QtMultimedia import QMediaDevices
@@ -44,24 +46,62 @@ class SoundpadPageTests(unittest.TestCase):
         from ui.pages.soundpad_page import SoundpadPage
 
         page = SoundpadPage(FakeConfig())
-        inputs = [str(device.description() or "") for device in QMediaDevices.audioInputs()]
-        combo_items = [page._mic_device_combo.itemText(i) for i in range(page._mic_device_combo.count())]
-        if inputs:
-            for index, expected in enumerate(inputs):
-                self.assertTrue(combo_items[index].startswith(expected), (combo_items, inputs))
-            self.assertEqual(len(combo_items), len(inputs))
-        else:
-            self.assertEqual(combo_items, ["Устройства ввода не найдены"])
+        self.assertFalse(hasattr(page, "_mic_device_combo"))
+        self.assertFalse(hasattr(page, "_mic_switch"))
+        self.assertFalse(hasattr(page, "_install_cable_btn"))
+        self.assertFalse(hasattr(page, "_setup_finished"))
         self.assertTrue(hasattr(page, "_media_prev_btn"))
         self.assertTrue(hasattr(page, "_media_pause_btn"))
         self.assertTrue(hasattr(page, "_media_next_btn"))
         self.assertEqual(page._media_title.text(), "Ничего не воспроизводится")
+        self.assertEqual(page._apo_configure_btn.text(), "Настроить саундпад в микрофон")
+        self.assertEqual(page._apo_disconnect_btn.text(), "Отключить саундпад из микрофона")
+        self.assertEqual(page._apo_check_btn.text(), "Проверить настройку")
+        self.assertEqual(page._apo_reapply_btn.text(), "Переприменить настройку")
+        self.assertEqual(page._apo_diag_btn.text(), "Собрать диагностику")
+        self.assertTrue(page._apo_status_label.text().strip())
+        self.assertGreaterEqual(page._apo_device_combo.count(), 1)
         start_volume = page._volume_slider.value()
         page._adjust_volume(-5)
         self.assertEqual(page._volume_slider.value(), max(0, start_volume - 5))
         self.assertEqual(page._media_volume_label.text(), f"{max(0, start_volume - 5)}%")
         page._adjust_volume(10)
         self.assertEqual(page._volume_slider.value(), min(100, max(0, start_volume - 5) + 10))
+        page.close()
+
+    def test_apo_card_shows_devices_and_status_from_manager(self):
+        from core.equalizer_apo import (
+            CaptureDevice,
+            EqualizerApoStatus,
+            SetupCheck,
+            SetupReport,
+        )
+        from ui.pages.soundpad_page import SoundpadPage
+
+        class FakeManager:
+            def list_devices(self):
+                return [CaptureDevice("{D5C58BBD-BEE8-4DD7-B18F-2EA23C511249}", "Микрофон", "ME6S")]
+
+            def status(self, guid="", name=""):
+                return EqualizerApoStatus(True, True, guid, name, f"Настроено для: {name}")
+
+            def check_setup(self, guid="", name=""):
+                return SetupReport(
+                    ok=True,
+                    checks=[SetupCheck("EqualizerAPO установлен", True, "config.txt: есть, Editor.exe: есть")],
+                    hint="",
+                )
+
+        page = SoundpadPage(FakeConfig())
+        page._apo_manager = FakeManager()
+        page._reload_apo_devices()
+        self.assertEqual(page._apo_device_combo.count(), 1)
+        self.assertEqual(page._apo_device_combo.itemText(0), "Микрофон (ME6S)")
+        self.assertEqual(page._apo_status_label.text(), "Настроено для: Микрофон (ME6S)")
+        page._check_soundpad_microphone()
+        check_text = page._apo_status_label.text()
+        self.assertIn("Проверка настройки:", check_text)
+        self.assertIn("OK - EqualizerAPO установлен", check_text)
         page.close()
 
 

@@ -22,8 +22,11 @@ from pathlib import Path
 
 # Позволяет запускать файл напрямую из VS Code и из любой рабочей папки.
 SRC_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = SRC_ROOT.parent
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def _handle_cli() -> int | None:
