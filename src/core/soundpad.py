@@ -1,11 +1,65 @@
 """Саундпад: нормализация списка звуков пользователя."""
 from __future__ import annotations
 
+import re
 import uuid
 from pathlib import Path
 from typing import Any
 
 AUDIO_EXTENSIONS = (".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus")
+VIRTUAL_AUDIO_KEYWORDS = (
+    "cable input",
+    "cable output",
+    "cable",
+    "soundpad",
+    "virtual",
+    "voicemeeter",
+    "vb-audio",
+    "vb cable",
+)
+
+
+def is_virtual_audio_name(description: str) -> bool:
+    lowered = str(description or "").lower()
+    return any(word in lowered for word in VIRTUAL_AUDIO_KEYWORDS)
+
+
+def matching_virtual_output(input_description: str, output_descriptions: list[str]) -> str | None:
+    """Находит парное устройство вывода для виртуального микрофона (CABLE Output -> CABLE Input)."""
+    source = str(input_description or "").strip()
+    if not source or not is_virtual_audio_name(source):
+        return None
+    outputs = [str(item or "").strip() for item in output_descriptions if str(item or "").strip()]
+    lowered = source.lower()
+    if "output" in lowered:
+        paired_lower = re.sub(r"\boutput\b", "input", lowered)
+        for output in outputs:
+            if output.lower() == paired_lower:
+                return output
+    base = lowered.split("(", 1)[0].replace("output", "").strip()
+    matches = [
+        output
+        for output in outputs
+        if is_virtual_audio_name(output) and "input" in output.lower() and base and base in output.lower()
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def adjacent_sound_id(sounds: list[dict[str, str]], current_id: str, step: int) -> str:
+    if not sounds:
+        return ""
+    ids = [str(item.get("id") or "") for item in sounds]
+    if not any(ids):
+        return ""
+    try:
+        index = ids.index(str(current_id or ""))
+    except ValueError:
+        index = -1 if step >= 0 else 0
+    direction = 1 if step >= 0 else -1
+    target = (index + direction) % len(ids)
+    return ids[target]
 
 
 def normalize_sounds(items: Any) -> list[dict[str, str]]:

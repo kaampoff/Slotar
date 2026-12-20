@@ -26,12 +26,18 @@ from PySide6.QtWidgets import (
 )
 
 from core.paths import data_dir
-from core.soundpad import AUDIO_EXTENSIONS, make_sound, normalize_sounds
+from core.soundpad import (
+    AUDIO_EXTENSIONS,
+    adjacent_sound_id,
+    is_virtual_audio_name,
+    make_sound,
+    matching_virtual_output,
+    normalize_sounds,
+)
 from ui.widgets import ToggleSwitch, confirm
 
 VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip"
 VBCABLE_SITE = "https://vb-audio.com/Cable/"
-_VIRTUAL_KEYWORDS = ("cable input", "cable", "soundpad", "virtual", "voicemeeter", "vb-audio", "vb cable")
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
@@ -106,6 +112,7 @@ class SoundpadPage(QWidget):
         self._sounds: list[dict[str, str]] = []
         self._cards: list[SoundCard] = []
         self._current_id = ""
+        self._paused = False
         self._player: Any = None
         self._audio_output: Any = None
         self._mic_player: Any = None
@@ -192,7 +199,7 @@ class SoundpadPage(QWidget):
         mic_top.addWidget(self._mic_switch, 0, Qt.AlignVCenter)
         mic_layout.addLayout(mic_top)
         mic_hint = QLabel(
-            "Включите, чтобы слышать звук в динамиках или наушниках и одновременно отправлять его в Discord или игру как с микрофона.",
+            "Включите, чтобы слышать звук в динамиках или наушниках и одновременно отправлять его в Discord или игру как с микрофона. Выберите виртуальный микрофон CABLE Output.",
             mic_card,
         )
         mic_hint.setObjectName("Small")
@@ -200,7 +207,7 @@ class SoundpadPage(QWidget):
         mic_layout.addWidget(mic_hint)
         mic_row = QHBoxLayout()
         mic_row.setSpacing(10)
-        mic_device_label = QLabel("Устройство для микрофона", mic_card)
+        mic_device_label = QLabel("Устройство ввода (микрофон)", mic_card)
         mic_device_label.setObjectName("Small")
         mic_row.addWidget(mic_device_label, 0, Qt.AlignVCenter)
         self._mic_device_combo = QComboBox(mic_card)
@@ -233,6 +240,58 @@ class SoundpadPage(QWidget):
         install_row.addWidget(self._install_cable_btn)
         mic_layout.addLayout(install_row)
         layout.addWidget(mic_card)
+
+        media_bar = QFrame(host)
+        media_bar.setObjectName("CardFlat")
+        media_bar.setProperty("_qss_dynamic", True)
+        media_layout = QHBoxLayout(media_bar)
+        media_layout.setContentsMargins(16, 10, 16, 10)
+        media_layout.setSpacing(8)
+        self._media_title = QLabel("Ничего не воспроизводится", media_bar)
+        self._media_title.setObjectName("Small")
+        media_layout.addWidget(self._media_title, 1)
+        self._media_prev_btn = QPushButton("⏮", media_bar)
+        self._media_prev_btn.setObjectName("Secondary")
+        self._media_prev_btn.setCursor(Qt.PointingHandCursor)
+        self._media_prev_btn.setFixedSize(38, 38)
+        self._media_prev_btn.setToolTip("Предыдущий звук")
+        self._media_prev_btn.clicked.connect(self._play_previous)
+        media_layout.addWidget(self._media_prev_btn)
+        self._media_pause_btn = QPushButton("⏸", media_bar)
+        self._media_pause_btn.setObjectName("Primary")
+        self._media_pause_btn.setCursor(Qt.PointingHandCursor)
+        self._media_pause_btn.setFixedSize(42, 42)
+        self._media_pause_btn.setToolTip("Пауза")
+        self._media_pause_btn.clicked.connect(self._toggle_pause)
+        media_layout.addWidget(self._media_pause_btn)
+        self._media_next_btn = QPushButton("⏭", media_bar)
+        self._media_next_btn.setObjectName("Secondary")
+        self._media_next_btn.setCursor(Qt.PointingHandCursor)
+        self._media_next_btn.setFixedSize(38, 38)
+        self._media_next_btn.setToolTip("Следующий звук")
+        self._media_next_btn.clicked.connect(self._play_next)
+        media_layout.addWidget(self._media_next_btn)
+        media_layout.addSpacing(10)
+        self._media_volume_down_btn = QPushButton("−", media_bar)
+        self._media_volume_down_btn.setObjectName("Secondary")
+        self._media_volume_down_btn.setCursor(Qt.PointingHandCursor)
+        self._media_volume_down_btn.setFixedSize(38, 38)
+        self._media_volume_down_btn.setToolTip("Тише")
+        self._media_volume_down_btn.clicked.connect(lambda: self._adjust_volume(-5))
+        media_layout.addWidget(self._media_volume_down_btn)
+        self._media_volume_label = QLabel("80%", media_bar)
+        self._media_volume_label.setObjectName("Small")
+        self._media_volume_label.setMinimumWidth(40)
+        self._media_volume_label.setAlignment(Qt.AlignCenter)
+        media_layout.addWidget(self._media_volume_label)
+        self._media_volume_up_btn = QPushButton("+", media_bar)
+        self._media_volume_up_btn.setObjectName("Secondary")
+        self._media_volume_up_btn.setCursor(Qt.PointingHandCursor)
+        self._media_volume_up_btn.setFixedSize(38, 38)
+        self._media_volume_up_btn.setToolTip("Громче")
+        self._media_volume_up_btn.clicked.connect(lambda: self._adjust_volume(5))
+        media_layout.addWidget(self._media_volume_up_btn)
+        layout.addWidget(media_bar)
         self._reload_mic_devices()
 
         self._grid = QGridLayout()
@@ -288,6 +347,7 @@ class SoundpadPage(QWidget):
             self._grid.addWidget(card, index // 2, index % 2)
             self._cards.append(card)
         self._empty.setVisible(not self._sounds)
+        self._update_media_bar()
 
     def _on_add(self) -> None:
         patterns = " ".join(f"*{ext}" for ext in AUDIO_EXTENSIONS)
@@ -323,13 +383,31 @@ class SoundpadPage(QWidget):
 
     @staticmethod
     def _is_virtual_name(description: str) -> bool:
-        lowered = str(description or "").lower()
-        return any(word in lowered for word in _VIRTUAL_KEYWORDS)
+        return is_virtual_audio_name(description)
 
     def _selected_mic_device(self) -> Any:
         index = self._mic_device_combo.currentIndex()
         if 0 <= index < len(self._mic_devices):
             return self._mic_devices[index]
+        return None
+
+    def _selected_mic_output_device(self) -> Any:
+        input_device = self._selected_mic_device()
+        if input_device is None or QMediaDevices is None:
+            return None
+        try:
+            outputs = list(QMediaDevices.audioOutputs())
+        except Exception:
+            outputs = []
+        paired = matching_virtual_output(
+            str(input_device.description() or ""),
+            [str(item.description() or "") for item in outputs],
+        )
+        if not paired:
+            return None
+        for output in outputs:
+            if str(output.description() or "") == paired:
+                return output
         return None
 
     def _update_mic_status(self, *_: Any) -> None:
@@ -340,30 +418,37 @@ class SoundpadPage(QWidget):
             return
         if not self._mic_devices:
             self._mic_status_label.setText(
-                "Виртуальный кабель не найден. Нажмите «Установить виртуальный кабель» или установите VB-Audio Virtual Cable вручную, затем нажмите «Обновить»."
+                "Устройства ввода не найдены. Установите VB-Audio Virtual Cable и нажмите «Обновить»."
             )
             return
         device = self._selected_mic_device()
         description = str(device.description() or "") if device is not None else ""
-        if not bool(self._mic_switch.isChecked()):
-            if self._is_virtual_name(description):
+        is_virtual = self._is_virtual_name(description)
+        paired_output = self._selected_mic_output_device()
+        checked = bool(self._mic_switch.isChecked())
+        if device is None:
+            self._mic_status_label.setText("Не выбрано устройство ввода (микрофон).")
+        elif is_virtual and paired_output is not None:
+            output_description = str(paired_output.description() or "")
+            if checked:
                 self._mic_status_label.setText(
-                    f"Готово: «{description}» будет получать звук при включении дублирования. В Discord или игре выберите CABLE Output как микрофон."
+                    f"Звук идёт в динамики и в виртуальный микрофон «{description}» (вывод «{output_description}»). В Discord или игре выберите «{description}» как микрофон."
                 )
             else:
                 self._mic_status_label.setText(
-                    "Виртуальный кабель не найден. Установите его кнопкой «Установить виртуальный кабель», затем нажмите «Обновить»."
+                    f"Выбран виртуальный микрофон «{description}». При включении дублирования звук пойдёт в парное устройство «{output_description}»; в Discord или игре выберите «{description}» как микрофон."
                 )
-            return
-        if device is None:
-            self._mic_status_label.setText("Не выбрано устройство для дублирования в микрофон.")
-        elif self._is_virtual_name(description):
+        elif is_virtual:
             self._mic_status_label.setText(
-                f"Звук идёт в динамики и в «{description}». В Discord или игре выберите CABLE Output как микрофон."
+                f"Выбран виртуальный микрофон «{description}», но не найдено парное устройство вывода (например, CABLE Input). Переустановите виртуальный кабель и нажмите «Обновить»."
+            )
+        elif checked:
+            self._mic_status_label.setText(
+                f"Выбран физический микрофон «{description}». Он не является виртуальным кабелем, поэтому звук в него не дублируется. Установите виртуальный кабель и выберите CABLE Output."
             )
         else:
             self._mic_status_label.setText(
-                f"Сейчас выбрано обычное устройство «{description}» - собеседники его не услышат. Установите виртуальный кабель и выберите CABLE Input."
+                f"Выбран физический микрофон «{description}». Для дублирования звука в Discord или игру установите виртуальный кабель и выберите CABLE Output (VB-Audio Virtual Cable)."
             )
 
     def _reload_mic_devices(self) -> None:
@@ -381,12 +466,12 @@ class SoundpadPage(QWidget):
             self._update_mic_status()
             return
         try:
-            devices = list(QMediaDevices.audioOutputs())
+            devices = list(QMediaDevices.audioInputs())
         except Exception:
             devices = []
         self._mic_devices = devices
         if not devices:
-            self._mic_device_combo.addItem("Устройства вывода не найдены")
+            self._mic_device_combo.addItem("Устройства ввода не найдены")
             self._mic_device_combo.blockSignals(False)
             self._mic_device_combo.setEnabled(False)
             self._update_mic_status()
@@ -394,18 +479,24 @@ class SoundpadPage(QWidget):
         preferred = 0
         virtual_index = -1
         previous_index = -1
+        default_index = -1
         for index, item in enumerate(devices):
-            description = str(item.description() or "Устройство")
+            description = str(item.description() or "Микрофон")
             if bool(getattr(item, "isDefault", lambda: False)()):
                 description += " (по умолчанию)"
             self._mic_device_combo.addItem(description, item)
             if previous_description and description.startswith(previous_description):
                 previous_index = index
-            if virtual_index < 0 and self._is_virtual_name(description):
+            if bool(getattr(item, "isDefault", lambda: False)()) and default_index < 0:
+                default_index = index
+            if virtual_index < 0 and self._is_virtual_name(str(item.description() or "")):
                 virtual_index = index
-                preferred = index
-        if virtual_index < 0 and previous_index >= 0:
+        if virtual_index >= 0:
+            preferred = virtual_index
+        elif previous_index >= 0:
             preferred = previous_index
+        elif default_index >= 0:
+            preferred = default_index
         self._mic_device_combo.setCurrentIndex(preferred)
         self._mic_device_combo.blockSignals(False)
         self._mic_device_combo.setEnabled(bool(self._mic_switch.isChecked()) and bool(self._mic_devices))
@@ -420,9 +511,16 @@ class SoundpadPage(QWidget):
             description = str(device.description() or "") if device is not None else ""
             if device is None or not self._is_virtual_name(description):
                 self.notify.emit(
-                    "Виртуальный кабель не найден. Нажмите «Установить виртуальный кабель», затем выберите CABLE Input.",
+                    "Выберите виртуальный микрофон CABLE Output: установите виртуальный кабель и нажмите «Обновить».",
                     "warning",
                 )
+            elif self._selected_mic_output_device() is None:
+                self.notify.emit(
+                    "Не найдено парное устройство вывода виртуального кабеля (CABLE Input). Переустановите виртуальный кабель.",
+                    "warning",
+                )
+            elif self._current_id and self._is_player_active():
+                self._start_mic_for_current(paused=self._paused)
         if not checked and self._mic_player is not None:
             try:
                 self._mic_player.stop()
@@ -469,7 +567,7 @@ class SoundpadPage(QWidget):
                 )
                 if result.returncode != 0:
                     raise RuntimeError(f"Установщик завершился с кодом {result.returncode}")
-                self._setup_finished.emit(True, "Виртуальный кабель установлен. Нажмите «Обновить» в устройстве для микрофона. Если устройство не появилось, перезапустите Slotar или ПК.")
+                self._setup_finished.emit(True, "Виртуальный кабель установлен. Нажмите «Обновить» в устройстве ввода (микрофон) и выберите CABLE Output. Если устройство не появилось, перезапустите Slotar или ПК.")
             except Exception as exc:
                 self._setup_finished.emit(False, f"Не удалось установить виртуальный кабель: {exc}")
 
@@ -491,6 +589,10 @@ class SoundpadPage(QWidget):
             self._audio_output.setVolume(self._volume_slider.value() / 100.0)
             self._player = QMediaPlayer(self)
             self._player.setAudioOutput(self._audio_output)
+            try:
+                self._player.playbackStateChanged.connect(lambda *_: self._update_media_bar())
+            except Exception:
+                pass
         if QMediaDevices is not None:
             try:
                 default_output = QMediaDevices.defaultAudioOutput()
@@ -501,7 +603,9 @@ class SoundpadPage(QWidget):
         return True
 
     def _ensure_mic_player(self) -> bool:
-        if not self._ensure_player():
+        if not _HAS_MULTIMEDIA:
+            return False
+        if self._player is None and not self._ensure_player():
             return False
         if self._mic_player is None:
             self._mic_audio = QAudioOutput(self)
@@ -509,6 +613,113 @@ class SoundpadPage(QWidget):
             self._mic_player = QMediaPlayer(self)
             self._mic_player.setAudioOutput(self._mic_audio)
         return True
+
+    def _is_player_active(self) -> bool:
+        if self._player is None:
+            return False
+        try:
+            return self._player.playbackState() != QMediaPlayer.PlaybackState.StoppedState
+        except Exception:
+            return False
+
+    def _start_mic_for_current(self, paused: bool = False) -> bool:
+        if not self._current_id:
+            return False
+        sound = next((s for s in self._sounds if str(s.get("id") or "") == self._current_id), None)
+        if sound is None:
+            return False
+        path = Path(str(sound.get("path") or ""))
+        if not path.exists():
+            return False
+        output_device = self._selected_mic_output_device()
+        if output_device is None:
+            if self._mic_player is not None:
+                try:
+                    self._mic_player.stop()
+                except Exception:
+                    pass
+            return False
+        if not self._ensure_mic_player():
+            return False
+        volume = self._volume_slider.value() / 100.0
+        self._mic_audio.setDevice(output_device)
+        self._mic_audio.setVolume(volume)
+        try:
+            self._mic_player.stop()
+            self._mic_player.setSource(QUrl.fromLocalFile(str(path)))
+            self._mic_player.play()
+            if paused:
+                self._mic_player.pause()
+        except Exception:
+            return False
+        return True
+
+    def _update_media_bar(self) -> None:
+        if not hasattr(self, "_media_title"):
+            return
+        sound = next((s for s in self._sounds if str(s.get("id") or "") == self._current_id), None)
+        if sound is None or not self._current_id:
+            title = "Ничего не воспроизводится"
+        else:
+            name = str(sound.get("name") or "Звук")
+            if self._paused:
+                title = f"Пауза: {name}"
+            elif self._is_player_active():
+                title = f"Сейчас: {name}"
+            else:
+                title = f"Выбран: {name}"
+        self._media_title.setText(title)
+        has_sounds = bool(self._sounds)
+        self._media_prev_btn.setEnabled(has_sounds)
+        self._media_next_btn.setEnabled(has_sounds)
+        pause_enabled = bool(
+            sound is not None
+            and self._current_id
+            and self._player is not None
+            and (self._paused or self._is_player_active())
+        )
+        self._media_pause_btn.setEnabled(pause_enabled)
+        self._media_pause_btn.setText("▶" if self._paused else "⏸")
+        self._media_pause_btn.setToolTip("Продолжить" if self._paused else "Пауза")
+        self._media_volume_label.setText(f"{self._volume_slider.value()}%")
+
+    def _toggle_pause(self) -> None:
+        if not self._current_id or self._player is None:
+            return
+        if not self._is_player_active() and not self._paused:
+            return
+        if self._paused:
+            self._player.play()
+            if self._mic_player is not None:
+                try:
+                    self._mic_player.play()
+                except Exception:
+                    pass
+            self._paused = False
+        else:
+            self._player.pause()
+            if self._mic_player is not None:
+                try:
+                    self._mic_player.pause()
+                except Exception:
+                    pass
+            self._paused = True
+        self._update_media_bar()
+
+    def _play_previous(self) -> None:
+        sound_id = adjacent_sound_id(self._sounds, self._current_id, -1)
+        if sound_id:
+            self.play_sound(sound_id)
+
+    def _play_next(self) -> None:
+        sound_id = adjacent_sound_id(self._sounds, self._current_id, 1)
+        if sound_id:
+            self.play_sound(sound_id)
+
+    def _adjust_volume(self, delta: int) -> None:
+        value = max(0, min(100, int(self._volume_slider.value()) + int(delta)))
+        self._volume_slider.setValue(value)
+        self._on_volume_changed(self._volume_slider.value())
 
     def play_sound(self, sound_id: str) -> None:
         sound = next((s for s in self._sounds if str(s.get("id") or "") == sound_id), None)
@@ -522,24 +733,20 @@ class SoundpadPage(QWidget):
             self.notify.emit("Для воспроизведения звуков нужен модуль QtMultimedia", "warning")
             return
         self._current_id = sound_id
+        self._paused = False
         volume = self._volume_slider.value() / 100.0
         self._audio_output.setVolume(volume)
         self._player.stop()
+        if self._mic_player is not None:
+            try:
+                self._mic_player.stop()
+            except Exception:
+                pass
         self._player.setSource(QUrl.fromLocalFile(str(path)))
         self._player.play()
         if self._mic_switch.isChecked():
-            if not self._ensure_mic_player():
-                return
-            index = self._mic_device_combo.currentIndex()
-            device = self._mic_devices[index] if 0 <= index < len(self._mic_devices) else None
-            if device is None:
-                self.notify.emit("Не выбрано устройство для дублирования в микрофон", "warning")
-                return
-            self._mic_audio.setDevice(device)
-            self._mic_audio.setVolume(volume)
-            self._mic_player.stop()
-            self._mic_player.setSource(QUrl.fromLocalFile(str(path)))
-            self._mic_player.play()
+            self._start_mic_for_current(paused=False)
+        self._update_media_bar()
 
     def stop_all(self) -> None:
         for player in (self._player, self._mic_player):
@@ -549,9 +756,13 @@ class SoundpadPage(QWidget):
                 except Exception:
                     pass
         self._current_id = ""
+        self._paused = False
+        self._update_media_bar()
 
     def _on_volume_changed(self, value: int) -> None:
         self._volume_label.setText(f"{int(value)}%")
+        if hasattr(self, "_media_volume_label"):
+            self._media_volume_label.setText(f"{int(value)}%")
         for output in (self._audio_output, self._mic_audio):
             if output is not None:
                 output.setVolume(int(value) / 100.0)

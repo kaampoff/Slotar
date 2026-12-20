@@ -578,6 +578,34 @@ class SoundpadTests(unittest.TestCase):
         self.assertEqual(items[1]["name"], "chimes")
         self.assertTrue(items[1]["id"].startswith("sound-"))
 
+    def test_virtual_input_matching_and_physical_rejection(self):
+        from core.soundpad import is_virtual_audio_name, matching_virtual_output
+
+        outputs = [
+            "Динамики (ME6S)",
+            "Наушники (2- Temple)",
+            "CABLE Input (VB-Audio Virtual Cable)",
+        ]
+        self.assertEqual(
+            matching_virtual_output("CABLE Output (VB-Audio Virtual Cable)", outputs),
+            "CABLE Input (VB-Audio Virtual Cable)",
+        )
+        self.assertIsNone(matching_virtual_output("Микрофон (2- Temple)", outputs))
+        self.assertTrue(is_virtual_audio_name("CABLE Output (VB-Audio Virtual Cable)"))
+        self.assertFalse(is_virtual_audio_name("Микрофон (2- Temple)"))
+
+    def test_adjacent_sound_navigation(self):
+        from core.soundpad import adjacent_sound_id
+
+        sounds = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+        self.assertEqual(adjacent_sound_id(sounds, "a", 1), "b")
+        self.assertEqual(adjacent_sound_id(sounds, "c", 1), "a")
+        self.assertEqual(adjacent_sound_id(sounds, "a", -1), "c")
+        self.assertEqual(adjacent_sound_id(sounds, "b", -1), "a")
+        self.assertEqual(adjacent_sound_id(sounds, "", 1), "a")
+        self.assertEqual(adjacent_sound_id(sounds, "", -1), "c")
+        self.assertEqual(adjacent_sound_id([], "a", 1), "")
+
 
 class CatalogTests(unittest.TestCase):
     def test_builtin_catalog_matches_repository_file(self):
@@ -678,6 +706,15 @@ class InstallerTests(unittest.TestCase):
         restart_lines = [line for line in lines if "MyAppExeName" in line and "IsUpdateRestart" in line]
         self.assertEqual(len(restart_lines), 1)
         self.assertIn("runascurrentuser", restart_lines[0])
+
+    def test_installer_downloads_and_installs_vb_cable(self):
+        text = (ROOT / "installer" / "Slotar.iss").read_text(encoding="utf-8")
+        self.assertIn("ArchiveExtraction=full", text)
+        self.assertIn("download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip", text)
+        self.assertIn("Flags: external download extractarchive", text)
+        self.assertIn("VBCABLE_Setup_x64.exe", text)
+        self.assertIn('Parameters: "-i -h"', text)
+        self.assertIn("Tasks: vbcable", text)
 
 
 class ReleaseScriptTests(unittest.TestCase):

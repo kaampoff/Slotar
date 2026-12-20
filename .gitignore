@@ -14,6 +14,7 @@ installer/Output/
 # Локальное состояние релизов и логи
 .release_state.json
 *.log
+apo-local/
 
 # IDE / OS
 .idea/
