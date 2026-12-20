@@ -422,6 +422,8 @@ def build_app(version: str, dist_root: Path | None = None) -> Path:
         "--collect-all", "sounddevice",
         "--collect-all", "soundfile",
         "--collect-all", "soundcard",
+        "--collect-all", "cffi",
+        "--hidden-import", "_cffi_backend",
         "--paths", str(ROOT / "src"),
         "--paths", str(ROOT),
         "--hidden-import", "numpy",

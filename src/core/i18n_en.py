@@ -1019,3 +1019,20 @@ TRANSLATIONS.update(
         "микрофон выключен": "microphone off",
     }
 )
+
+TRANSLATIONS.update(
+    {
+        "Введите текст и нажмите Enter · Esc — отмена": "Type the text and press Enter · Esc to cancel",
+        "Выберите инструмент на панели · Enter или двойной клик — готово · Esc — отмена": "Pick a tool on the panel · Enter or double-click to finish · Esc to cancel",
+        "Готово (Enter) — скопировать и сохранить": "Done (Enter) — copy and save",
+        "Нажмите кнопку и нажмите нужную клавишу: выделение области, инструменты и сохранение снимка без лишних окон": "Press the button, then press the desired keys: select an area, edit it and save the screenshot without extra windows",
+        "Нажмите на выделенную область и введите текст": "Click inside the selection and type the text",
+        "Нажмите на снимок, чтобы поставить смайлик": "Click the screenshot to place the emoji",
+        "Отмена (Esc)": "Cancel (Esc)",
+        "Отменить (Ctrl+Z)": "Undo (Ctrl+Z)",
+        "Проведите мышью внутри выделения · Enter — готово · Esc — отмена": "Drag inside the selection · Enter to finish · Esc to cancel",
+        "Рисуйте от руки выбранным цветом": "Draw freehand with the selected color",
+        "Ручка": "Pen",
+        "Текст…": "Text…",
+    }
+)

@@ -28,7 +28,6 @@ from core.i18n import tr
 from core.icons import app_icon
 from core.slx import SlxError, blur_region, capture_virtual_screen, pixelate_region, save_image, slx_dir
 from ui.slx_colors import ColorPickerButton
-from ui.slx_region import RegionSelector
 
 EMOJIS: tuple[str, ...] = (
     "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣",
@@ -298,7 +297,7 @@ class SlxEditor(QWidget):
         self._emoji = EMOJIS[0]
         self._pending: QImage | None = None
         self._pending_photo: QImage | None = None
-        self._picker: RegionSelector | None = None
+        self._picker: Any = None
         self._color = ColorPickerButton.normalize(initial_color)
         self._font_size = 28
         self._tool_buttons: dict[str, QPushButton] = {}
@@ -643,17 +642,15 @@ class SlxEditor(QWidget):
 
     def _capture_for_photo(self) -> None:
         try:
-            image, geometry = capture_virtual_screen()
+            image, _geometry = capture_virtual_screen()
         except Exception as exc:
             self._status.setText(f"{tr('Не удалось сделать снимок экрана')}: {exc}")
             self._restore_editor()
             return
         self._pending_photo = image
-        picker = RegionSelector(image, geometry, self)
-        picker.selected.connect(self._on_photo_selected)
-        picker.cancelled.connect(self._on_photo_cancelled)
-        self._picker = picker
-        picker.show_overlay()
+        self._pending = image
+        self._restore_editor()
+        self._set_tool("place")
 
     def _on_photo_selected(self, rect: QRect) -> None:
         source = self._pending_photo

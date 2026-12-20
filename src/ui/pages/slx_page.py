@@ -34,10 +34,8 @@ from core.slx import (
     slx_dir,
 )
 from ui.hotkey_capture import HotkeyCaptureButton
-from ui.slx_bar import SlxCaptureBar
 from ui.slx_colors import ColorPickerButton
-from ui.slx_editor import SlxEditor
-from ui.slx_region import RegionSelector
+from ui.slx_region import SlxCaptureOverlay
 from ui.theme_manager import repolish
 from ui.widgets import hline
 
@@ -160,9 +158,7 @@ class SlxPage(QWidget):
         except (TypeError, ValueError, AttributeError):
             fps = 15
         self._recorder = ScreenRecorder(fps=max(1, min(60, fps)))
-        self._editor_list: list[SlxEditor] = []
-        self._picker: RegionSelector | None = None
-        self._capture_bar: SlxCaptureBar | None = None
+        self._overlay: SlxCaptureOverlay | None = None
         self._draw_color = "#ff3b6b"
         self._hotkey_full = GlobalHotkey()
         self._hotkey_bar = GlobalHotkey()
@@ -246,7 +242,7 @@ class SlxPage(QWidget):
             box,
             card,
             "Панель SlX",
-            "Нажмите кнопку и нажмите нужную клавишу: панель инструментов поверх всех окон",
+            "Нажмите кнопку и нажмите нужную клавишу: выделение области, инструменты и сохранение снимка без лишних окон",
             self._setting("slx_hotkey_bar", DEFAULT_BAR_HOTKEY),
             lambda text: self._set_hotkey("slx_hotkey_bar", text),
         )
@@ -485,13 +481,11 @@ class SlxPage(QWidget):
 
     def set_draw_color(self, color: str) -> None:
         self._draw_color = ColorPickerButton.normalize(color)
-        if self._capture_bar is not None:
-            self._capture_bar.set_color(self._draw_color)
+        if self._overlay is not None:
+            self._overlay.set_color(self._draw_color)
 
-    def _on_editor_color(self, color: str) -> None:
+    def _on_overlay_color(self, color: str) -> None:
         self._draw_color = ColorPickerButton.normalize(color)
-        if self._capture_bar is not None:
-            self._capture_bar.set_color(self._draw_color)
 
     # ---------- горячие клавиши ----------
     def _set_hotkey(self, key: str, text: str) -> None:
@@ -570,110 +564,60 @@ class SlxPage(QWidget):
         self.refresh_recent()
 
     def capture_full(self) -> None:
-        try:
-            image = full_screen_copy()
-        except Exception as exc:
-            self.notify.emit(f"{tr('Не удалось сделать снимок экрана')}: {exc}", "warning")
-            return
-        self._open_editor(image)
+        self.screenshot_full_instant()
 
-    def capture_region(self) -> None:
-        if self._picker is not None:
+    def close_overlay(self) -> None:
+        overlay = self._overlay
+        self._overlay = None
+        if overlay is not None:
             try:
-                self._picker.close()
+                overlay.cancel()
             except Exception:
                 pass
-            self._picker = None
+
+    def capture_region(self) -> None:
+        self.close_overlay()
         try:
             image, geometry = capture_virtual_screen()
         except Exception as exc:
             self.notify.emit(f"{tr('Не удалось сделать снимок экрана')}: {exc}", "warning")
             return
-        self._region_image = image
-        picker = RegionSelector(image, geometry, self)
-        picker.selected.connect(self._on_region_selected)
-        picker.cancelled.connect(self._on_region_cancelled)
-        self._picker = picker
-        picker.show_overlay()
-        try:
-            QApplication.processEvents()
-            picker.raise_()
-            picker.activateWindow()
-            picker.setFocus(Qt.ActiveWindowFocusReason)
-        except Exception:
-            pass
+        overlay = SlxCaptureOverlay(image, geometry, initial_color=self._draw_color)
+        overlay.finished.connect(self._on_overlay_finished)
+        overlay.cancelled.connect(self._on_overlay_cancelled)
+        overlay.color_changed.connect(self._on_overlay_color)
+        self._overlay = overlay
+        overlay.show_overlay()
 
-    def _on_region_selected(self, rect: Any) -> None:
-        self._picker = None
-        image = getattr(self, "_region_image", None)
-        self._region_image = None
+    def _on_overlay_finished(self, image: Any) -> None:
+        self._overlay = None
         if image is None or image.isNull():
-            self.notify.emit(tr("Не удалось сделать снимок области"), "warning")
             return
-        crop = image.copy(rect.intersected(image.rect()))
-        if crop.isNull() or crop.width() < 2 or crop.height() < 2:
-            self.notify.emit(tr("Не удалось сделать снимок области"), "warning")
-            return
+        self._copy_image(image)
         try:
-            self._open_editor(crop)
+            path = save_image(image, slx_dir())
         except Exception as exc:
-            self.notify.emit(f"{tr('Не удалось открыть редактор')}: {exc}", "warning")
+            self.notify.emit(f"{tr('Снимок экрана скопирован в буфер обмена, но не сохранён')}: {exc}", "warning")
+            self.refresh_recent()
+            return
+        self.notify.emit(f"{tr('Снимок экрана скопирован в буфер обмена и сохранён')}: {path.name}", "success")
+        self.refresh_recent()
 
-    def _on_region_cancelled(self) -> None:
-        self._picker = None
-        self._region_image = None
+    def _on_overlay_cancelled(self) -> None:
+        self._overlay = None
 
     def open_tool(self, tool: str) -> None:
-        try:
-            image = full_screen_copy()
-        except Exception as exc:
-            self.notify.emit(f"{tr('Не удалось сделать снимок экрана')}: {exc}", "warning")
-            return
-        if tool == "photo":
-            editor = self._open_editor(image)
-            QTimer.singleShot(200, editor._start_screen_photo)
-            return
-        self._open_editor(image, initial_tool=tool)
-
-    def _open_editor(
-        self,
-        image: QImage,
-        file_path: str | Path | None = None,
-        initial_tool: str = "none",
-    ) -> SlxEditor:
-        self._copy_image(image)
-        if self._capture_bar is not None and self._capture_bar.isVisible():
-            self._capture_bar.hide()
-        editor = SlxEditor(
-            self.config,
-            image,
-            parent=None,
-            file_path=file_path,
-            initial_tool=initial_tool,
-            initial_color=self._draw_color,
-        )
-        editor.saved.connect(self._on_editor_saved)
-        editor.color_changed.connect(self._on_editor_color)
-        editor.setAttribute(Qt.WA_DeleteOnClose, True)
-        self._editor_list.append(editor)
-        try:
-            editor.show()
-            editor.raise_()
-            editor.activateWindow()
-        except Exception:
-            pass
-        return editor
+        self.capture_region()
+        overlay = self._overlay
+        if overlay is not None and tool not in ("photo", ""):
+            overlay.select_full()
+            overlay.set_tool(tool)
 
     def open_capture_bar(self) -> None:
-        if self._capture_bar is not None and self._capture_bar.isVisible():
-            self._capture_bar.hide()
+        if self._overlay is not None:
+            self.close_overlay()
             return
-        if self._capture_bar is None:
-            self._capture_bar = SlxCaptureBar(self)
-        self._capture_bar.open_bar()
-
-    def _on_editor_saved(self, *_args: Any) -> None:
-        self.refresh_recent()
+        self.capture_region()
 
     def open_folder(self) -> None:
         try:
@@ -746,17 +690,10 @@ class SlxPage(QWidget):
         if not path.exists():
             self.refresh_recent()
             return
-        if path.suffix.lower() in (".avi", ".mp4"):
-            try:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
-            except Exception:
-                pass
-            return
-        image = QImage(str(path))
-        if image.isNull():
-            self.notify.emit(tr("Не удалось открыть файл"), "warning")
-            return
-        self._open_editor(image, file_path=path)
+        try:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        except Exception:
+            pass
 
     # ---------- запись ----------
     def recording_active(self) -> bool:
@@ -810,8 +747,6 @@ class SlxPage(QWidget):
         self._record_status.setText(f"{tr('Идёт запись')}: {target.name}")
         self._update_record_ui()
         self._bar.show_bar()
-        if self._capture_bar is not None:
-            self._capture_bar.sync_from_page()
         self.notify.emit(tr("SlX: запись экрана началась"), "info")
 
     def _record_tick(self) -> None:
@@ -843,8 +778,6 @@ class SlxPage(QWidget):
             self._record_status.setText(f"{tr('Запись сохранена')}: {path.name}")
             if was_recording:
                 self.notify.emit(f"SlX: {tr('запись сохранена')} — {path.name}", "success")
-        if self._capture_bar is not None:
-            self._capture_bar.sync_from_page()
         self.refresh_recent()
 
     # ---------- служебное ----------
@@ -903,16 +836,4 @@ class SlxPage(QWidget):
             self._bar.close()
         except Exception:
             pass
-        if self._capture_bar is not None:
-            try:
-                self._capture_bar.hide()
-                self._capture_bar.close()
-            except Exception:
-                pass
-            self._capture_bar = None
-        for editor in list(self._editor_list):
-            try:
-                editor.close()
-            except Exception:
-                pass
-        self._editor_list.clear()
+        self.close_overlay()

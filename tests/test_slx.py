@@ -348,37 +348,48 @@ class SlxUiTests(unittest.TestCase):
         self.assertEqual(chosen, ["#ffd166"])
         self.assertTrue(hasattr(ColorPaletteWidget, "_pick_custom"))
 
-    def test_region_selector_emits_selected_rect_and_cancel(self):
-        from PySide6.QtCore import QRect
+    def test_capture_overlay_selects_edits_with_pen_and_finishes(self):
+        from PySide6.QtCore import QPoint, QPointF, QRect, QSize
+        from PySide6.QtGui import QColor, QImage
 
-        from PySide6.QtGui import QImage
-
-        from ui.slx_region import RegionSelector
+        from ui.slx_region import SlxCaptureOverlay
 
         image = QImage(300, 200, QImage.Format_ARGB32)
-        image.fill(0)
-        picker = RegionSelector(image, QRect(0, 0, 300, 200))
-        selected = []
+        image.fill(QColor(30, 40, 60))
+        overlay = SlxCaptureOverlay(image, QRect(0, 0, 300, 200), initial_color="#00ff00")
+        self.addCleanup(overlay.cancel)
+        self.assertTrue(overlay._toolbar.isHidden())
+        overlay._drag_kind = "select"
+        overlay._drag_start_widget = QPointF(10, 20)
+        global_end = QPointF(overlay.mapToGlobal(QPoint(110, 100)))
+        overlay._finish_drag(global_end)
+        self.assertEqual(overlay._selection, QRect(10, 20, 100, 80))
+        self.assertEqual((overlay._result.width(), overlay._result.height()), (100, 80))
+        self.assertFalse(overlay._toolbar.isHidden())
+        overlay.set_tool("pen")
+        self.assertEqual(overlay.current_tool, "pen")
+        before = overlay._result.copy()
+        overlay._apply_pen([QPointF(20, 30), QPointF(60, 30), QPointF(80, 50)])
+        self.assertNotEqual(overlay._result, before)
+        changed = overlay._result.pixelColor(30, 10)
+        self.assertGreater(changed.green(), changed.red())
+        overlay.undo()
+        self.assertEqual(overlay._result, before)
+        overlay.set_tool("pixelate")
+        overlay._drag_start_widget = QPointF(30, 40)
+        overlay._apply_shape("pixelate", QRectF(20, 30, 30, 20) if False else __import__("PySide6.QtCore", fromlist=["QRectF"]).QRectF(20, 30, 30, 20))
+        self.assertNotEqual(overlay._result, before)
+        finished = []
+        overlay.finished.connect(finished.append)
+        overlay.finish()
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0].size(), QSize(100, 80))
+        overlay2 = SlxCaptureOverlay(image, QRect(0, 0, 300, 200))
+        self.addCleanup(overlay2.cancel)
         cancelled = []
-        picker.selected.connect(lambda rect: selected.append(rect))
-        picker.cancelled.connect(lambda: cancelled.append(True))
-        picker._finish(QRect(10, 15, 120, 80))
-        self.assertEqual(selected, [QRect(10, 15, 120, 80)])
-        self.assertEqual(cancelled, [])
-        picker2 = RegionSelector(image, QRect(0, 0, 300, 200))
-        cancelled2 = []
-        picker2.cancelled.connect(lambda: cancelled2.append(True))
-        picker2._cancel()
-        self.assertEqual(cancelled2, [True])
-        # Рамка в координатах оверлея переводится в координаты снимка (например, при другом масштабе)
-        scaled = RegionSelector(image, QRect(0, 0, 150, 100))
-        mapped = []
-        scaled.selected.connect(lambda rect: mapped.append(rect))
-        scaled._finish(QRect(10, 20, 50, 25))
-        self.assertEqual(len(mapped), 1)
-        self.assertEqual(mapped[0].width(), 100)
-        self.assertEqual(mapped[0].height(), 50)
-        self.assertLess(mapped[0].x(), image.width())
+        overlay2.cancelled.connect(lambda: cancelled.append(True))
+        overlay2.cancel()
+        self.assertEqual(cancelled, [True])
 
     def test_editor_pixelate_mode_and_escape_clears_mode(self):
         from PySide6.QtCore import Qt
@@ -467,12 +478,19 @@ class SlxUiTests(unittest.TestCase):
 
             with mock.patch.object(slx_page_module, "capture_virtual_screen", return_value=(frame, QRect(0, 0, 200, 150))):
                 page.capture_region()
-            self.assertIsNotNone(page._picker)
-            opened = []
-            page._open_editor = lambda image, file_path=None, initial_tool="none": opened.append((image, initial_tool))
-            page._on_region_selected(QRect(20, 20, 80, 60))
-            self.assertEqual(len(opened), 1)
-            self.assertEqual((opened[0][0].width(), opened[0][0].height()), (80, 60))
+            overlay = page._overlay
+            self.assertIsNotNone(overlay)
+            from PySide6.QtCore import QPoint, QPointF
+
+            overlay._drag_kind = "select"
+            overlay._drag_start_widget = QPointF(20, 20)
+            overlay._finish_drag(QPointF(overlay.mapToGlobal(QPoint(100, 80))))
+            self.assertEqual((overlay._selection.width(), overlay._selection.height()), (80, 60))
+            overlay.finish()
+            self.assertIsNone(page._overlay)
+            clipboard_image = QApplication.clipboard().image()
+            self.assertEqual((clipboard_image.width(), clipboard_image.height()), (80, 60))
+            self.assertEqual(len(list(Path(folder).glob("SlX_*.png"))), 1)
             # 60 к/с доступно в списке кадров
             fps_values = [page._fps_combo.itemData(i) for i in range(page._fps_combo.count())]
             self.assertIn(60, fps_values)
@@ -564,12 +582,13 @@ class SlxUiTests(unittest.TestCase):
             saved_files = list(Path(folder).glob("SlX_*.png"))
             self.assertEqual(len(saved_files), 1)
 
-    def test_capture_bar_has_tools_and_opens_editor(self):
+    def test_panel_hotkey_opens_sharex_overlay_with_tools(self):
+        from PySide6.QtCore import QPoint, QPointF, QRect
         from PySide6.QtGui import QImage
 
         import ui.pages.slx_page as slx_page_module
         from ui.pages.slx_page import SlxPage
-        from ui.slx_bar import SlxCaptureBar
+        from ui.slx_region import SlxCaptureOverlay
 
         class FakeHotkey:
             def register(self, hotkey, callback):
@@ -592,29 +611,27 @@ class SlxUiTests(unittest.TestCase):
         frame = QImage(200, 120, QImage.Format_ARGB32)
         frame.fill(0)
         with mock.patch.object(slx_page_module, "GlobalHotkey", FakeHotkey), \
-                mock.patch.object(slx_page_module, "full_screen_copy", return_value=frame), \
+                mock.patch.object(slx_page_module, "capture_virtual_screen", return_value=(frame, QRect(0, 0, 200, 120))), \
                 mock.patch.dict(os.environ, {"SLOTAR_SLX_DIR": folder}):
             page = SlxPage(FakeConfig())
             self.addCleanup(page.shutdown)
             page.open_capture_bar()
-            bar = page._capture_bar
-            self.assertIsInstance(bar, SlxCaptureBar)
-            texts = [button.text() for button in bar._buttons]
-            for expected in ("Экран", "Область", "Размытие", "Пиксели", "Текст", "Смайлик", "Круг", "Стрелка", "Фото с экрана", "Запись"):
-                self.assertIn(expected, texts)
-            from PySide6.QtTest import QTest
-
-            opened = []
-            page._open_editor = lambda image, file_path=None, initial_tool="none": opened.append(initial_tool)
-            bar._do_tool("circle")
-            self.assertFalse(bar.isVisible())
-            QTest.qWait(220)
-            self.assertEqual(opened, ["circle"])
-            bar._do_tool("pixelate")
-            QTest.qWait(220)
-            self.assertEqual(opened[-1], "pixelate")
+            overlay = page._overlay
+            self.assertIsInstance(overlay, SlxCaptureOverlay)
+            self.assertTrue(overlay._toolbar.isHidden())
+            overlay._drag_kind = "select"
+            overlay._drag_start_widget = QPointF(10, 10)
+            overlay._finish_drag(QPointF(overlay.mapToGlobal(QPoint(120, 90))))
+            self.assertFalse(overlay._toolbar.isHidden())
+            texts = [button.text() for button in overlay._tool_buttons.values()]
+            for expected in ("Размытие", "Пиксели", "Текст", "Смайлик", "Круг", "Стрелка", "Ручка"):
+                self.assertTrue(any(text.startswith(expected) for text in texts), (expected, texts))
+            overlay._tool_buttons["pen"].click()
+            self.assertEqual(overlay.current_tool, "pen")
             page.set_draw_color("#00bcd4")
-            self.assertEqual(bar._color_button.color, "#00bcd4")
+            self.assertEqual(overlay.current_color, "#00bcd4")
+            page.open_capture_bar()
+            self.assertIsNone(page._overlay)
 
     def test_applications_page_has_slx_card(self):
         from PySide6.QtWidgets import QWidget
