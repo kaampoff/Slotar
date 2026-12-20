@@ -361,18 +361,18 @@ class SlxUiTests(unittest.TestCase):
             page.open_capture_bar()
             self.assertIsNone(page._overlay)
 
-    def test_applications_page_has_slx_card(self):
-        from PySide6.QtWidgets import QWidget
-
+    def test_applications_page_cards_request_separate_tool_tabs(self):
         from ui.pages.applications_page import ApplicationsPage
 
-        page = ApplicationsPage(QWidget(), QWidget(), QWidget())
+        page = ApplicationsPage()
         keys = [getattr(card, "key", None) or getattr(card, "_key", None) for card in page._cards]
-        self.assertEqual(len(page._cards), 3)
+        self.assertEqual(keys, ["autoclicker", "soundpad", "slx"])
+        requested = []
+        page.tool_requested.connect(requested.append)
+        page.show_autoclicker()
+        page.show_soundpad()
         page.show_slx()
-        self.assertEqual(page.stack.currentIndex(), 3)
-        page.show_menu()
-        self.assertEqual(page.stack.currentIndex(), 0)
+        self.assertEqual(requested, ["autoclicker", "soundpad", "slx"])
 
 
 if __name__ == "__main__":

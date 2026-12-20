@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -21,59 +21,19 @@ from ui.pages.main_menu_page import SectionCard
 
 
 class ApplicationsPage(QWidget):
-    """Меню инструментов раздела «Приложения»: Автокликер и Саундпад."""
+    """Меню инструментов раздела «Приложения»: Автокликер, Саундпад и SlX."""
 
-    def __init__(
-        self,
-        autoclicker_page: QWidget,
-        soundpad_page: QWidget,
-        slx_page: QWidget | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
+    tool_requested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Page")
-        self.autoclicker_page = autoclicker_page
-        self.soundpad_page = soundpad_page
-        self.slx_page = slx_page
         self._theme: dict[str, Any] = {}
         self._cards: list[SectionCard] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
-        self._back_bar = QWidget(self)
-        self._back_bar.setObjectName("Transparent")
-        back_layout = QHBoxLayout(self._back_bar)
-        back_layout.setContentsMargins(26, 14, 26, 0)
-        back_layout.setSpacing(8)
-        back_btn = QPushButton("← Приложения", self._back_bar)
-        back_btn.setObjectName("Ghost")
-        back_btn.setCursor(Qt.PointingHandCursor)
-        back_btn.clicked.connect(self.show_menu)
-        back_layout.addWidget(back_btn)
-        back_layout.addStretch(1)
-        self._back_bar.setVisible(False)
-        root.addWidget(self._back_bar)
-
-        self.stack = QStackedWidget(self)
-        self.stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
-        root.addWidget(self.stack, 1)
-
-        self._menu_page = self._build_menu()
-        self.stack.addWidget(self._menu_page)
-        self.stack.addWidget(autoclicker_page)
-        self.stack.addWidget(soundpad_page)
-        if slx_page is not None:
-            self.stack.addWidget(slx_page)
-        self.stack.setCurrentIndex(0)
-
-    def _build_menu(self) -> QWidget:
-        page = QWidget(self)
-        page.setObjectName("Page")
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea(page)
+        scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -117,36 +77,24 @@ class ApplicationsPage(QWidget):
             self._cards.append(card)
         layout.addLayout(grid)
         layout.addStretch(1)
-        return page
 
     def _on_card_clicked(self, key: str) -> None:
-        if key == "autoclicker":
-            self.show_autoclicker()
-        elif key == "soundpad":
-            self.show_soundpad()
-        elif key == "slx":
-            self.show_slx()
+        self.tool_requested.emit(key)
 
     def show_menu(self) -> None:
-        self._back_bar.setVisible(False)
-        self.stack.setCurrentIndex(0)
+        return
 
     def show_apps(self) -> None:
-        self.show_menu()
+        return
 
     def show_autoclicker(self) -> None:
-        self._back_bar.setVisible(True)
-        self.stack.setCurrentIndex(1)
+        self.tool_requested.emit("autoclicker")
 
     def show_soundpad(self) -> None:
-        self._back_bar.setVisible(True)
-        self.stack.setCurrentIndex(2)
+        self.tool_requested.emit("soundpad")
 
     def show_slx(self) -> None:
-        if self.slx_page is None:
-            return
-        self._back_bar.setVisible(True)
-        self.stack.setCurrentIndex(3)
+        self.tool_requested.emit("slx")
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         self._theme = dict(theme or {})

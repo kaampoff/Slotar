@@ -180,8 +180,12 @@ class MainWindow(QMainWindow):
             "customization": "Кастомизация",
             "hub": "ХАБ",
             "settings": "Настройки",
+            "autoclicker": "Автокликер",
+            "soundpad": "Саундпад",
+            "slx": "SlX",
         }
-        self._page_index = {pid: index for index, pid in enumerate(PAGE_IDS)}
+        self._page_keys = list(PAGE_IDS) + ["autoclicker", "soundpad", "slx"]
+        self._page_index = {key: index for index, key in enumerate(self._page_keys)}
         self._open_tabs: list[str] = []
         self._active_tab_key = ""
 
@@ -259,7 +263,7 @@ class MainWindow(QMainWindow):
         self.autoclicker_page = AutoclickerPage(self.config)
         self.soundpad_page = SoundpadPage(self.config)
         self.slx_page = SlxPage(self.config)
-        self.applications_page = ApplicationsPage(self.autoclicker_page, self.soundpad_page, self.slx_page)
+        self.applications_page = ApplicationsPage()
         self.scenarios_page = ScenariosPage(self.config)
         self.monitoring_page = MonitoringPage(self.config)
         self.customization_page = CustomizationPage(self.config, self.theme["id"])
@@ -276,6 +280,9 @@ class MainWindow(QMainWindow):
             self.customization_page,
             self.hub_page,
             self.settings_page,
+            self.autoclicker_page,
+            self.soundpad_page,
+            self.slx_page,
         ]
         for page in self._pages:
             self._stack.addWidget(page)
@@ -374,6 +381,7 @@ class MainWindow(QMainWindow):
         self.settings_page.scenario_hotkeys_changed.connect(self._on_scenario_hotkeys_changed)
         self.settings_page.notify.connect(self.show_toast)
 
+        self.applications_page.tool_requested.connect(self._open_page_by_key)
         self.autoclicker_page.notify.connect(self.show_toast)
         self.autoclicker_page.open_settings_requested.connect(self._open_settings)
         self.soundpad_page.notify.connect(self.show_toast)
@@ -522,12 +530,7 @@ class MainWindow(QMainWindow):
 
     def _on_landing_navigate(self, key: str) -> None:
         key = str(key or "applications")
-        if key == "applications":
-            self._open_page_by_key("applications")
-            self.applications_page.show_menu()
-        elif key == "presets":
-            self._open_page_by_key("presets")
-        elif key == "hub":
+        if key == "hub":
             self._open_page_by_key("hub")
             self.hub_page.show_home()
         else:
@@ -554,7 +557,7 @@ class MainWindow(QMainWindow):
 
     def _show_add_tab_menu(self) -> None:
         menu = QMenu(self)
-        for key in PAGE_IDS:
+        for key in self._page_keys:
             if key == "main":
                 continue
             title = self._page_titles.get(key, key)

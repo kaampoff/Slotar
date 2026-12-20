@@ -60,6 +60,9 @@ class SectionPickerOverlay(QWidget):
 
         defs = [
             ("applications", "Приложения", "apps", "accent"),
+            ("autoclicker", "Автокликер", "clock", "accent_2"),
+            ("soundpad", "Саундпад", "headphone", "accent"),
+            ("slx", "SlX", "video", "success"),
             ("presets", "Пресеты", "bolt", "accent_2"),
             ("hub", "ХАБ", "library", "warning"),
             ("monitoring", "Мониторинг", "cpu", "success"),
