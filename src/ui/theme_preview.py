@@ -7,6 +7,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from core.i18n import tr
 from core.themes import mix, resolve_colors
 from ui.theme_manager import init_fonts
 
@@ -92,29 +93,29 @@ class ThemePreview(QWidget):
                 rect(6, y + 5, 2.5, 12, c["accent"], r=1.2)
             painter.setFont(font(8.2, 700 if active else 500))
             painter.setPen(QColor(c["text"] if active else c["text_muted"]))
-            painter.drawText(QRectF(15, y, 58, 22), int(Qt.AlignVCenter | Qt.AlignLeft), label)
+            painter.drawText(QRectF(15, y, 58, 22), int(Qt.AlignVCenter | Qt.AlignLeft), tr(label))
 
         # Контент.
         x0, cw = 90.0, 236.0
         painter.setFont(font(15, 700, display=True))
         painter.setPen(QColor(c["text"]))
-        painter.drawText(QRectF(x0, 38, 130, 24), int(Qt.AlignVCenter | Qt.AlignLeft), "Главная")
+        painter.drawText(QRectF(x0, 38, 130, 24), int(Qt.AlignVCenter | Qt.AlignLeft), tr("Главная"))
         button = QRectF(x0 + cw - 72, 40, 72, 22)
         rect(button.x(), button.y(), button.width(), button.height(), c["accent"], r=7)
         painter.setFont(font(8, 700))
         painter.setPen(QColor(c["accent_text"]))
-        painter.drawText(button, int(Qt.AlignCenter), "Добавить")
+        painter.drawText(button, int(Qt.AlignCenter), tr("Добавить"))
 
         # Поиск.
         rect(x0, 70, cw, 22, c["panel"], c["border"], 7)
         painter.setFont(font(8, 500))
         painter.setPen(QColor(c["text_dim"]))
-        painter.drawText(QRectF(x0 + 10, 70, cw - 16, 22), int(Qt.AlignVCenter | Qt.AlignLeft), "Поиск приложений…")
+        painter.drawText(QRectF(x0 + 10, 70, cw - 16, 22), int(Qt.AlignVCenter | Qt.AlignLeft), tr("Поиск приложений…"))
 
         # Две плитки: включённая и выключенная.
         tiles = [
-            ("S", "Steam", "Работает · 00:42:18", True, "Выключить"),
-            ("D", "Discord", "Выключено", False, "Включить"),
+            ("S", "Steam", tr("Работает · 00:42:18"), True, tr("Выключить")),
+            ("D", "Discord", tr("Выключено"), False, tr("Включить")),
         ]
         for index, (letter, name, status, on, action) in enumerate(tiles):
             y = 102 + index * 70

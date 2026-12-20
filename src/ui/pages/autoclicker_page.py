@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.autoclicker import BUTTON_LABELS, MODE_LABELS, Autoclicker, GlobalHotkey
+from core.i18n import tr
 from core.themes import resolve_colors
 from ui.theme_manager import repolish
 from ui.widgets import Pill, ToggleSwitch, hline
@@ -129,14 +130,14 @@ class ClickSandbox(QWidget):
         font = p.font()
         font.setPixelSize(12)
         p.setFont(font)
-        p.drawText(16, 24, f"Песочница · кликов: {self._count}")
+        p.drawText(16, 24, tr("Песочница · кликов: ") + str(self._count))
         if self._last_button:
             label = BUTTON_LABELS.get(self._last_button, self._last_button)
-            p.drawText(QRectF(0, 8, self.width() - 16, 22), int(Qt.AlignRight | Qt.AlignVCenter), f"Последняя кнопка: {label}")
+            p.drawText(QRectF(0, 8, self.width() - 16, 22), int(Qt.AlignRight | Qt.AlignVCenter), tr("Последняя кнопка: ") + tr(str(label)))
         if self._count == 0:
-            p.drawText(rect, int(Qt.AlignCenter), "Нажмите «Запустить» или горячую клавишу - здесь появятся отметки кликов")
+            p.drawText(rect, int(Qt.AlignCenter), tr("Нажмите «Запустить» или горячую клавишу - здесь появятся отметки кликов"))
         elif self._last_button:
-            p.drawText(rect.adjusted(0, 36, 0, 0), int(Qt.AlignCenter), "Реальные клики мышью в этом режиме не отправляются")
+            p.drawText(rect.adjusted(0, 36, 0, 0), int(Qt.AlignCenter), tr("Реальные клики мышью в этом режиме не отправляются"))
         p.end()
 
 

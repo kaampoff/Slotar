@@ -276,7 +276,7 @@ class MonitoringPage(QWidget):
         self._gpu_rows: dict[str, QLabel] = {}
         for key, title in (
             ("temp", "Температура"),
-            ("utilization", "Загрузка"),
+            ("utilization", "Нагрузка GPU"),
             ("memory", "Видеопамять"),
             ("clock", "Частота ядра"),
         ):

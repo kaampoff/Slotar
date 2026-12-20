@@ -59,6 +59,7 @@ from ui.pages.main_menu_page import MainMenuPage
 from ui.pages.monitoring_page import MonitoringPage
 from ui.pages.scenarios_page import ScenariosPage
 from ui.pages.settings_page import SettingsPage
+from ui.pages.slx_page import SlxPage
 from ui.pages.soundpad_page import SoundpadPage
 from ui.quick_settings import QuickSettingsOverlay
 from ui.section_picker import SectionPickerOverlay
@@ -257,7 +258,8 @@ class MainWindow(QMainWindow):
         self.home_page = HomePage(self.config, title="ХАБ")
         self.autoclicker_page = AutoclickerPage(self.config)
         self.soundpad_page = SoundpadPage(self.config)
-        self.applications_page = ApplicationsPage(self.autoclicker_page, self.soundpad_page)
+        self.slx_page = SlxPage(self.config)
+        self.applications_page = ApplicationsPage(self.autoclicker_page, self.soundpad_page, self.slx_page)
         self.scenarios_page = ScenariosPage(self.config)
         self.monitoring_page = MonitoringPage(self.config)
         self.customization_page = CustomizationPage(self.config, self.theme["id"])
@@ -375,6 +377,7 @@ class MainWindow(QMainWindow):
         self.autoclicker_page.notify.connect(self.show_toast)
         self.autoclicker_page.open_settings_requested.connect(self._open_settings)
         self.soundpad_page.notify.connect(self.show_toast)
+        self.slx_page.notify.connect(self.show_toast)
         self.scenario_hotkey_triggered.connect(self._run_scenario)
 
         self.app_op_finished.connect(self._on_app_op_finished)
@@ -807,6 +810,7 @@ class MainWindow(QMainWindow):
         log.info("Завершение работы для установки обновления")
         try:
             self.soundpad_page.shutdown()
+            self.slx_page.shutdown()
         except Exception:
             pass
         self._save_geometry()
@@ -874,6 +878,7 @@ class MainWindow(QMainWindow):
         self.customization_page.refresh_from_config()
         self.autoclicker_page.reload_from_config()
         self.soundpad_page.reload_from_config()
+        self.slx_page.reload_from_config()
         self._apply_scenario_hotkeys()
         self._tick()
 
@@ -1933,6 +1938,7 @@ class MainWindow(QMainWindow):
         if self._force_quit:
             try:
                 self.soundpad_page.shutdown()
+                self.slx_page.shutdown()
             except Exception:
                 pass
             self._save_geometry()
@@ -1954,6 +1960,7 @@ class MainWindow(QMainWindow):
             return
         try:
             self.soundpad_page.shutdown()
+            self.slx_page.shutdown()
         except Exception:
             pass
         event.accept()
@@ -1963,6 +1970,7 @@ class MainWindow(QMainWindow):
         self._force_quit = True
         try:
             self.soundpad_page.shutdown()
+            self.slx_page.shutdown()
         except Exception:
             pass
         self._save_geometry()

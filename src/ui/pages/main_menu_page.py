@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.i18n import tr
 from core.icons import app_pixmap
 from core.themes import resolve_colors
 from core.version import DISCORD_URL
@@ -179,7 +180,7 @@ class SectionCard(QWidget):
         painter.setFont(font)
         painter.setPen(text)
         title_rect = QRectF(14.0, height - 52.0, width - 28.0, 32.0)
-        painter.drawText(title_rect, int(Qt.AlignHCenter | Qt.AlignVCenter), self._title)
+        painter.drawText(title_rect, int(Qt.AlignHCenter | Qt.AlignVCenter), tr(self._title))
         painter.end()
 
 

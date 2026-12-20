@@ -651,22 +651,30 @@ def close_app(
 
 
 def format_uptime(seconds: float, compact: bool = False) -> str:
+    day_s, hour_s, min_s, sec_s = "д", "ч", "м", "с"
+    try:
+        from core import i18n
+
+        if i18n.get_language() == "en":
+            day_s, hour_s, min_s, sec_s = "d", "h", "m", "s"
+    except Exception:
+        pass
     if not seconds or seconds < 0:
-        return "0с" if compact else "00:00:00"
+        return f"0{sec_s}" if compact else "00:00:00"
     total = int(seconds)
     days, rem = divmod(total, 86400)
     hours, rem = divmod(rem, 3600)
     minutes, secs = divmod(rem, 60)
     if compact:
         if days:
-            return f"{days}д {hours}ч"
+            return f"{days}{day_s} {hours}{hour_s}"
         if hours:
-            return f"{hours}ч {minutes}м"
+            return f"{hours}{hour_s} {minutes}{min_s}"
         if minutes:
-            return f"{minutes}м"
-        return f"{secs}с"
+            return f"{minutes}{min_s}"
+        return f"{secs}{sec_s}"
     if days:
-        return f"{days}д {hours:02d}:{minutes:02d}:{secs:02d}"
+        return f"{days}{day_s} {hours:02d}:{minutes:02d}:{secs:02d}"
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 

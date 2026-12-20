@@ -114,7 +114,8 @@ def main() -> int:
     ensure_dirs()
     log = setup_logging()
 
-    # Масштаб интерфейса применяется на уровне Qt до создания QApplication.
+    # Масштаб интерфейса применяется на уровне Qt до создания QApplication; язык — до создания виджетов.
+    boot_settings: dict = {}
     try:
         from core.config import ConfigStore as _BootConfig
 
@@ -126,6 +127,13 @@ def main() -> int:
             os.environ["QT_SCALE_FACTOR"] = f"{scale_value / 100.0:.2f}"
         else:
             os.environ.pop("QT_SCALE_FACTOR", None)
+    except Exception:
+        boot_settings = {}
+    try:
+        from core import i18n as _i18n
+
+        _i18n.set_language(str(boot_settings.get("language") or "ru"))
+        _i18n.install_ui_translator()
     except Exception:
         pass
 
@@ -182,6 +190,7 @@ def main() -> int:
     instance.message_received.connect(window.handle_instance_message)
     qt_app.aboutToQuit.connect(window._save_geometry)
     qt_app.aboutToQuit.connect(window.soundpad_page.shutdown)
+    qt_app.aboutToQuit.connect(window.slx_page.shutdown)
     qt_app.aboutToQuit.connect(loglib.stop_watchdog)
     qt_app.aboutToQuit.connect(lambda: log.info("Slotar завершает работу"))
     window.begin(start_minimized=start_minimized)

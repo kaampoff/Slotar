@@ -27,6 +27,8 @@ APP_NAME = "Slotar"
 VBCABLE_DIR = ROOT / "native" / "vbcable"
 VBCABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip"
 VBCABLE_SHA256 = "66fd0a4d9f4896ff41632b7e3d53892c085c4561f53e8ae8d0f0bc10eedd1cdd"
+FFMPEG_DIR = ROOT / "native" / "ffmpeg"
+FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 
 
 def _file_sha256(path: Path) -> str:
@@ -171,6 +173,122 @@ def prepare_vbcable_files() -> Path:
     return VBCABLE_DIR
 
 
+def _ffmpeg_ready(folder: Path | None = None) -> bool:
+    folder = folder or FFMPEG_DIR
+    candidate = folder / "ffmpeg.exe"
+    try:
+        return candidate.is_file() and candidate.stat().st_size > 1_000_000
+    except OSError:
+        return False
+
+
+def _ffmpeg_archive_ok(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zipped:
+            names = [item.filename.replace("\\", "/").lower() for item in zipped.infolist()]
+    except Exception:
+        return False
+    return any(name.endswith("bin/ffmpeg.exe") or name == "ffmpeg.exe" for name in names)
+
+
+def _ffmpeg_download_ok(target: Path) -> bool:
+    return target.is_file() and _ffmpeg_archive_ok(target)
+
+
+def _ffmpeg_download_file(url: str, target: Path) -> bool:
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "Slotar-Setup/1.0"})
+        with urllib.request.urlopen(request, timeout=60) as response, target.open("wb") as handle:
+            shutil.copyfileobj(response, handle)
+        if _ffmpeg_download_ok(target):
+            return True
+    except Exception as exc:
+        log(f"Не удалось скачать ffmpeg с {url}: {exc}")
+    return False
+
+
+def _ffmpeg_curl_download(url: str, target: Path) -> bool:
+    curl = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl:
+        return False
+    try:
+        result = subprocess.run(
+            [
+                curl,
+                "-L",
+                "--fail",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "300",
+                "-A",
+                "Slotar-Setup/1.0",
+                "-o",
+                str(target),
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if result.returncode == 0 and _ffmpeg_download_ok(target):
+            return True
+        log(f"curl не скачал ffmpeg с {url}: {(result.stderr or result.stdout or '').strip()[:200]}")
+    except Exception as exc:
+        log(f"Ошибка curl при загрузке ffmpeg с {url}: {exc}")
+    return False
+
+
+def prepare_ffmpeg_files() -> Path:
+    """Скачивает статический ffmpeg для записи MP4 в native/ffmpeg при сборке."""
+    if _ffmpeg_ready():
+        return FFMPEG_DIR
+    FFMPEG_DIR.mkdir(parents=True, exist_ok=True)
+    work = BUILD_DIR / "ffmpeg_download"
+    work.mkdir(parents=True, exist_ok=True)
+    archive = work / "ffmpeg-release-essentials.zip"
+    partial = work / "ffmpeg-release-essentials.zip.part"
+    try:
+        if partial.exists():
+            partial.unlink()
+    except OSError:
+        pass
+    if _ffmpeg_archive_ok(archive) or not _ffmpeg_download_ok(partial):
+        if not _ffmpeg_archive_ok(archive):
+            log(f"Скачиваю ffmpeg: {FFMPEG_URL}")
+            downloaded = _ffmpeg_curl_download(FFMPEG_URL, partial) or _ffmpeg_download_file(FFMPEG_URL, partial)
+            if downloaded:
+                partial.replace(archive)
+            else:
+                try:
+                    if partial.exists():
+                        partial.unlink()
+                except OSError:
+                    pass
+                raise RuntimeError(
+                    "Не удалось автоматически скачать ffmpeg. "
+                    f"Проверьте интернет или положите ffmpeg.exe в {FFMPEG_DIR}"
+                )
+    log(f"Распаковываю ffmpeg в {FFMPEG_DIR}")
+    extract_dir = work / "extract"
+    if extract_dir.exists():
+        shutil.rmtree(extract_dir, ignore_errors=True)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as zipped:
+        for member in zipped.infolist():
+            name = member.filename.replace("\\", "/").lower()
+            if name.endswith("bin/ffmpeg.exe") or name == "ffmpeg.exe":
+                target = FFMPEG_DIR / "ffmpeg.exe"
+                with zipped.open(member) as source, target.open("wb") as handle:
+                    shutil.copyfileobj(source, handle)
+                break
+    if not _ffmpeg_ready():
+        raise RuntimeError(f"После распаковки ffmpeg в {FFMPEG_DIR} не найден ffmpeg.exe")
+    log(f"ffmpeg готов: {FFMPEG_DIR}")
+    return FFMPEG_DIR
+
+
 def log(message: str) -> None:
     try:
         print(message, flush=True)
@@ -273,6 +391,7 @@ def _prepare_dist_root() -> Path:
 
 def build_app(version: str, dist_root: Path | None = None) -> Path:
     vbcable_dir = prepare_vbcable_files()
+    ffmpeg_dir = prepare_ffmpeg_files()
     if not (RESOURCES / "app.ico").exists():
         log("Иконка не найдена - генерирую из фото...")
         subprocess.check_call([sys.executable, str(ROOT / "tools" / "make_icon.py")], cwd=ROOT)
@@ -299,6 +418,7 @@ def build_app(version: str, dist_root: Path | None = None) -> Path:
         "--version-file", str(version_file),
         "--add-data", f"{RESOURCES};resources",
         "--add-data", f"{vbcable_dir};native/vbcable",
+        "--add-data", f"{ffmpeg_dir};native/ffmpeg",
         "--collect-all", "sounddevice",
         "--collect-all", "soundfile",
         "--paths", str(ROOT / "src"),
@@ -327,6 +447,11 @@ def build_app(version: str, dist_root: Path | None = None) -> Path:
         shutil.rmtree(portable_vb, ignore_errors=True)
     portable_vb.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(vbcable_dir, portable_vb, dirs_exist_ok=True)
+    portable_ffmpeg = exe.parent / "native" / "ffmpeg"
+    if portable_ffmpeg.exists():
+        shutil.rmtree(portable_ffmpeg, ignore_errors=True)
+    portable_ffmpeg.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(ffmpeg_dir, portable_ffmpeg, dirs_exist_ok=True)
     log(f"Приложение собрано: {exe}")
     return exe
 
@@ -359,6 +484,7 @@ def main() -> int:
     version = read_version()
     log(f"=== Сборка Slotar {version} ===")
     prepare_vbcable_files()
+    prepare_ffmpeg_files()
     dist_root = _prepare_dist_root()
     exe = build_app(version, dist_root)
     setup = build_installer(version, exe.parent)

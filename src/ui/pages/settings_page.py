@@ -108,6 +108,7 @@ class SettingsPage(QWidget):
         self._scenario_binding_edits: dict[str, QKeySequenceEdit] = {}
         self._refreshing = False
 
+        self._build_language_card(content)
         self._build_updates_card(content)
         self._build_behavior_card(content)
         self._build_data_card(content)
@@ -155,6 +156,42 @@ class SettingsPage(QWidget):
         switch.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         layout.addWidget(switch, 0, Qt.AlignVCenter)
         return row
+
+    # ---------- язык интерфейса ----------
+    def _build_language_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Язык интерфейса")
+        desc = QLabel(
+            "Выберите язык программы: русский или английский. Язык применится после перезапуска Slotar.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        row = QWidget(card)
+        row.setObjectName("Transparent")
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(14)
+        title = QLabel("Язык", row)
+        title.setStyleSheet("font-weight: 600;")
+        row_layout.addWidget(title, 1)
+        self._language_combo = QComboBox(row)
+        self._language_combo.setMinimumWidth(200)
+        self._language_combo.addItem("Русский", "ru")
+        self._language_combo.addItem("English", "en")
+        self._language_combo.currentIndexChanged.connect(self._on_language_changed)
+        row_layout.addWidget(self._language_combo, 0, Qt.AlignVCenter)
+        layout.addWidget(row)
+        self._content_layout.addWidget(card)
+
+    def _on_language_changed(self, *_args: Any) -> None:
+        if self._refreshing:
+            return
+        value = str(self._language_combo.currentData() or "ru")
+        previous = str(self.config.settings().get("language") or "ru")
+        self.config.update_settings(language=value)
+        if previous != value:
+            self.notify.emit("Язык применится после перезапуска Slotar · Language will apply after restarting Slotar", "info")
 
     # ---------- обновления ----------
     def _build_updates_card(self, parent: QWidget) -> None:
@@ -675,6 +712,10 @@ class SettingsPage(QWidget):
         self._refreshing = True
         try:
             self.refresh_autostart_state()
+            lang_index = self._language_combo.findData(str(s.get("language") or "ru"))
+            self._language_combo.blockSignals(True)
+            self._language_combo.setCurrentIndex(lang_index if lang_index >= 0 else 0)
+            self._language_combo.blockSignals(False)
             self._tray_switch.set_checked_silent(bool(s.get("minimize_to_tray", True)))
             self._notify_switch.set_checked_silent(bool(s.get("tray_notifications", True)))
             self._soft_close_switch.set_checked_silent(bool(s.get("soft_close", True)))

@@ -22,3 +22,4 @@ native/vbcable/
 .vs/
 Thumbs.db
 desktop.ini
+native/ffmpeg/

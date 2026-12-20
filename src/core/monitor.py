@@ -350,16 +350,36 @@ def read_top_processes(limit: int = 8) -> list[dict[str, Any]]:
     return rows[: max(1, int(limit))]
 
 
+def _byte_units() -> tuple[str, str, str, str, str]:
+    try:
+        from core import i18n
+
+        if i18n.get_language() == "en":
+            return ("B", "KB", "MB", "GB", "TB")
+    except Exception:
+        pass
+    return ("Б", "КБ", "МБ", "ГБ", "ТБ")
+
+
 def format_bytes(value: float, precision: int = 1) -> str:
+    units = _byte_units()
     size = float(value or 0.0)
-    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
-        if abs(size) < 1024.0 or unit == "ТБ":
-            if unit == "Б":
+    for unit in units:
+        if abs(size) < 1024.0 or unit == units[-1]:
+            if unit == units[0]:
                 return f"{int(size)} {unit}"
             return f"{size:.{precision}f} {unit}"
         size /= 1024.0
-    return f"{size:.1f} ТБ"
+    return f"{size:.1f} {units[-1]}"
 
 
 def format_speed(bytes_per_second: float) -> str:
-    return f"{format_bytes(max(0.0, float(bytes_per_second or 0.0)))}/с"
+    suffix = "/s"
+    try:
+        from core import i18n
+
+        if i18n.get_language() != "en":
+            suffix = "/с"
+    except Exception:
+        suffix = "/с"
+    return f"{format_bytes(max(0.0, float(bytes_per_second or 0.0)))}{suffix}"

@@ -27,12 +27,14 @@ class ApplicationsPage(QWidget):
         self,
         autoclicker_page: QWidget,
         soundpad_page: QWidget,
+        slx_page: QWidget | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("Page")
         self.autoclicker_page = autoclicker_page
         self.soundpad_page = soundpad_page
+        self.slx_page = slx_page
         self._theme: dict[str, Any] = {}
         self._cards: list[SectionCard] = []
 
@@ -62,6 +64,8 @@ class ApplicationsPage(QWidget):
         self.stack.addWidget(self._menu_page)
         self.stack.addWidget(autoclicker_page)
         self.stack.addWidget(soundpad_page)
+        if slx_page is not None:
+            self.stack.addWidget(slx_page)
         self.stack.setCurrentIndex(0)
 
     def _build_menu(self) -> QWidget:
@@ -102,6 +106,7 @@ class ApplicationsPage(QWidget):
         cards = [
             ("autoclicker", "Автокликер", "clock", "accent_2"),
             ("soundpad", "Саундпад", "headphone", "accent"),
+            ("slx", "SlX", "video", "success"),
         ]
         for index, (key, card_title, icon_name, accent_key) in enumerate(cards):
             card = SectionCard(key, card_title, icon_name, accent_key, content)
@@ -119,6 +124,8 @@ class ApplicationsPage(QWidget):
             self.show_autoclicker()
         elif key == "soundpad":
             self.show_soundpad()
+        elif key == "slx":
+            self.show_slx()
 
     def show_menu(self) -> None:
         self._back_bar.setVisible(False)
@@ -134,6 +141,12 @@ class ApplicationsPage(QWidget):
     def show_soundpad(self) -> None:
         self._back_bar.setVisible(True)
         self.stack.setCurrentIndex(2)
+
+    def show_slx(self) -> None:
+        if self.slx_page is None:
+            return
+        self._back_bar.setVisible(True)
+        self.stack.setCurrentIndex(3)
 
     def apply_theme(self, theme: dict[str, Any]) -> None:
         self._theme = dict(theme or {})
