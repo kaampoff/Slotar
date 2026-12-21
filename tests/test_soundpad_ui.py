@@ -177,6 +177,9 @@ class FakeAudioService:
         self.paused = bool(paused) and (self.playing or self.paused)
         return self.paused
 
+    def active_sound_id(self):
+        return self.played[-1][0] if self.played else ""
+
     def toggle_pause(self):
         self.pause_toggles += 1
         if not self.playing and not self.paused:
@@ -636,6 +639,94 @@ class SoundpadPageTests(unittest.TestCase):
             page._on_control_hotkey("stop")
             self.assertEqual(audio.stopped, 1)
             self.assertEqual(page._media_title.text(), "Ничего не воспроизводится")
+
+    def test_media_volume_slider_controls_headphone_volume(self):
+        from audio.soundpad_mixer import GAIN_DB_PRESETS, db_to_gain
+
+        page, audio = self._make_page(soundpad_self_db=-3)
+        slider = page._media_self_slider
+        self.assertEqual(slider.value(), GAIN_DB_PRESETS.index(-3))
+        target_index = GAIN_DB_PRESETS.index(6)
+        slider.setValue(target_index)
+        self.assertEqual(page.current_self_db(), 6)
+        self.assertEqual(page._self_volume_combo.currentText(), "+6 дБ")
+        self.assertEqual(page._media_volume_label.text(), "+6 дБ")
+        self.assertEqual(page.config.settings()["soundpad_self_db"], 6)
+        self.assertAlmostEqual(audio.self_volume, db_to_gain(6))
+        page._media_volume_down_btn.click()
+        self.assertEqual(page.current_self_db(), 3)
+        self.assertEqual(slider.value(), GAIN_DB_PRESETS.index(3))
+
+    def test_pause_hotkey_restarts_finished_sound(self):
+        tmp = tempfile.mkdtemp(prefix="slotar-sounds-")
+        sound_path = Path(tmp) / "beep.wav"
+        sound_path.write_bytes(b"RIFF")
+        audio = FakeAudioService()
+
+        class FakeHotkey:
+            def register(self, binding, callback):
+                return True, ""
+
+            def unregister(self):
+                pass
+
+        with mock.patch("ui.pages.soundpad_page.GlobalHotkey", FakeHotkey):
+            page, _ = self._make_page(
+                audio=audio,
+                soundpad=[{"id": "s1", "name": "Бип", "path": str(sound_path)}],
+                soundpad_control_hotkeys={"pause": "Ins"},
+            )
+            page._on_control_hotkey("play")
+            self.assertEqual(audio.played[-1][0], "s1")
+            self.assertEqual(page._media_pause_btn.toolTip(), "Пауза")
+            audio.playing = False
+            page._update_media_progress()
+            self.assertEqual(page._media_title.text(), "Выбран: Бип")
+            self.assertEqual(page._media_pause_btn.toolTip(), "Воспроизвести заново")
+            self.assertTrue(page._media_pause_btn.isEnabled())
+            played_before = len(audio.played)
+            page._on_control_hotkey("pause")
+            self.assertEqual(len(audio.played), played_before + 1)
+            self.assertEqual(audio.played[-1][0], "s1")
+            self.assertTrue(audio.is_playing)
+            self.assertEqual(page._media_title.text(), "Сейчас: Бип")
+            self.assertEqual(page._media_pause_btn.toolTip(), "Пауза")
+            page._on_control_hotkey("pause")
+            self.assertTrue(audio.paused)
+            self.assertEqual(page._media_title.text(), "Пауза: Бип")
+            page._media_pause_btn.click()
+            self.assertFalse(audio.paused)
+            self.assertTrue(audio.is_playing)
+
+    def test_play_icons_use_contrast_color_from_theme(self):
+        tmp = tempfile.mkdtemp(prefix="slotar-sounds-")
+        sound_path = Path(tmp) / "beep.wav"
+        sound_path.write_bytes(b"RIFF")
+        page, _ = self._make_page(
+            soundpad=[{"id": "s1", "name": "Бип", "path": str(sound_path)}]
+        )
+        theme = {
+            "dark": True,
+            "colors": {
+                "bg": "#0b0c11",
+                "panel": "#12141c",
+                "panel_alt": "#1a1d28",
+                "border": "#262b3a",
+                "text": "#f4f6fb",
+                "text_muted": "#8d96ad",
+                "accent": "#ffffff",
+                "accent_2": "#ff9f43",
+                "accent_text": "#101010",
+                "success": "#2ee6a6",
+                "danger": "#ff5c7a",
+                "warning": "#ffd166",
+            },
+        }
+        page.apply_theme(theme)
+        self.assertEqual(len(page._cards), 1)
+        self.assertEqual(page._cards[0]._play_icon_color, "#101010")
+        self.assertEqual(page._primary_icon_color(), "#101010")
+        self.assertFalse(page._cards[0]._play_btn.icon().isNull())
 
     def test_shutdown_restores_and_calls_service_once(self):
         page, audio = self._make_page()

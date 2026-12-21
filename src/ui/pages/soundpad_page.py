@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from core.autoclicker import GlobalHotkey, parse_hotkey
 from core.logger import get_logger
 from core.soundpad import AUDIO_EXTENSIONS, adjacent_sound_id, make_sound, normalize_sounds
+from core.themes import resolve_colors
 from core.vbcable import ensure_vbcable
 from audio.soundpad_mixer import (
     GAIN_DB_PRESETS,
@@ -53,7 +54,7 @@ def _minimal_icon(kind: str, color: str = "#FFFFFF", size: int = 18) -> QIcon:
     painter.setPen(Qt.NoPen)
     painter.setBrush(QColor(color))
     if kind == "play":
-        painter.drawPolygon(QPolygonF([QPointF(6, 4), QPointF(14, 9), QPointF(6, 14)]))
+        painter.drawPolygon(QPolygonF([QPointF(5, 3), QPointF(15, 9), QPointF(5, 15)]))
     elif kind == "pause":
         painter.drawRoundedRect(QRectF(4, 4, 3.2, 10), 1.2, 1.2)
         painter.drawRoundedRect(QRectF(10.8, 4, 3.2, 10), 1.2, 1.2)
@@ -153,8 +154,9 @@ class SoundCard(QFrame):
         self._play_btn.setObjectName("Primary")
         self._play_btn.setCursor(Qt.PointingHandCursor)
         self._play_btn.setFixedSize(42, 42)
-        self._play_btn.setIcon(_minimal_icon("play"))
-        self._play_btn.setIconSize(QSize(16, 16))
+        self._play_icon_color = "#FFFFFF"
+        self._play_btn.setIconSize(QSize(18, 18))
+        self._play_btn.setIcon(_minimal_icon("play", self._play_icon_color))
         self._play_btn.setToolTip("Воспроизвести звук")
         self._play_btn.clicked.connect(lambda: self.play_requested.emit(str(self.sound.get("id") or "")))
         layout.addWidget(self._play_btn, 0, Qt.AlignVCenter)
@@ -203,6 +205,14 @@ class SoundCard(QFrame):
         self._remove_btn.setToolTip("Удалить звук")
         self._remove_btn.clicked.connect(lambda: self.remove_requested.emit(str(self.sound.get("id") or "")))
         layout.addWidget(self._remove_btn, 0, Qt.AlignVCenter)
+
+    def apply_theme(self, theme: dict[str, Any]) -> None:
+        colors = resolve_colors(theme or {})
+        color = colors.get("accent_text") or "#FFFFFF"
+        if color == self._play_icon_color and not self._play_btn.icon().isNull():
+            return
+        self._play_icon_color = color
+        self._play_btn.setIcon(_minimal_icon("play", color))
 
     def _emit_hotkey(self, text: str) -> None:
         self.hotkey_changed.emit(
@@ -266,6 +276,8 @@ class SoundpadPage(QWidget):
         self._driver_checked = False
         self._pending_mic_enable = False
         self._shutdown_done = False
+        self._theme: dict[str, Any] = {}
+        self._colors: dict[str, str] = resolve_colors({})
         self._audio: Any = audio_service
         if self._audio is None:
             try:
@@ -475,9 +487,26 @@ class SoundpadPage(QWidget):
         seek_row.addWidget(self._media_duration_label)
         media_layout.addLayout(seek_row)
 
-        controls_row = QHBoxLayout()
-        controls_row.setSpacing(8)
-        controls_row.addStretch(1)
+        controls_row = QGridLayout()
+        controls_row.setContentsMargins(0, 0, 0, 0)
+        controls_row.setHorizontalSpacing(12)
+        controls_row.setColumnStretch(0, 1)
+        controls_row.setColumnStretch(2, 1)
+
+        self._media_self_slider = QSlider(Qt.Horizontal, media_bar)
+        self._media_self_slider.setRange(0, len(GAIN_DB_PRESETS) - 1)
+        self._media_self_slider.setSingleStep(1)
+        self._media_self_slider.setPageStep(3)
+        self._media_self_slider.setFixedWidth(170)
+        self._media_self_slider.setCursor(Qt.PointingHandCursor)
+        self._media_self_slider.setToolTip("Громкость звука в наушниках (для себя)")
+        self._media_self_slider.setValue(GAIN_DB_PRESETS.index(0))
+        self._media_self_slider.valueChanged.connect(self._on_media_self_slider_changed)
+        controls_row.addWidget(self._media_self_slider, 0, 0, Qt.AlignLeft | Qt.AlignVCenter)
+
+        transport_row = QHBoxLayout()
+        transport_row.setContentsMargins(0, 0, 0, 0)
+        transport_row.setSpacing(8)
         self._media_prev_btn = QPushButton(media_bar)
         self._media_prev_btn.setObjectName("Secondary")
         self._media_prev_btn.setCursor(Qt.PointingHandCursor)
@@ -486,7 +515,7 @@ class SoundpadPage(QWidget):
         self._media_prev_btn.setIconSize(QSize(16, 16))
         self._media_prev_btn.setToolTip("Предыдущий звук")
         self._media_prev_btn.clicked.connect(self._play_previous)
-        controls_row.addWidget(self._media_prev_btn)
+        transport_row.addWidget(self._media_prev_btn)
         self._media_pause_btn = QPushButton(media_bar)
         self._media_pause_btn.setObjectName("Primary")
         self._media_pause_btn.setCursor(Qt.PointingHandCursor)
@@ -495,7 +524,7 @@ class SoundpadPage(QWidget):
         self._media_pause_btn.setIconSize(QSize(18, 18))
         self._media_pause_btn.setToolTip("Пауза")
         self._media_pause_btn.clicked.connect(self._toggle_pause)
-        controls_row.addWidget(self._media_pause_btn)
+        transport_row.addWidget(self._media_pause_btn)
         self._media_next_btn = QPushButton(media_bar)
         self._media_next_btn.setObjectName("Secondary")
         self._media_next_btn.setCursor(Qt.PointingHandCursor)
@@ -504,8 +533,12 @@ class SoundpadPage(QWidget):
         self._media_next_btn.setIconSize(QSize(16, 16))
         self._media_next_btn.setToolTip("Следующий звук")
         self._media_next_btn.clicked.connect(self._play_next)
-        controls_row.addWidget(self._media_next_btn)
-        controls_row.addSpacing(12)
+        transport_row.addWidget(self._media_next_btn)
+        controls_row.addLayout(transport_row, 0, 1, Qt.AlignCenter)
+
+        volume_row = QHBoxLayout()
+        volume_row.setContentsMargins(0, 0, 0, 0)
+        volume_row.setSpacing(8)
         self._media_volume_down_btn = QPushButton(media_bar)
         self._media_volume_down_btn.setObjectName("Secondary")
         self._media_volume_down_btn.setCursor(Qt.PointingHandCursor)
@@ -514,12 +547,12 @@ class SoundpadPage(QWidget):
         self._media_volume_down_btn.setIconSize(QSize(16, 16))
         self._media_volume_down_btn.setToolTip("Тише")
         self._media_volume_down_btn.clicked.connect(lambda: self._step_volume(-1))
-        controls_row.addWidget(self._media_volume_down_btn)
+        volume_row.addWidget(self._media_volume_down_btn)
         self._media_volume_label = QLabel("0 дБ", media_bar)
         self._media_volume_label.setObjectName("Small")
         self._media_volume_label.setMinimumWidth(58)
         self._media_volume_label.setAlignment(Qt.AlignCenter)
-        controls_row.addWidget(self._media_volume_label)
+        volume_row.addWidget(self._media_volume_label)
         self._media_volume_up_btn = QPushButton(media_bar)
         self._media_volume_up_btn.setObjectName("Secondary")
         self._media_volume_up_btn.setCursor(Qt.PointingHandCursor)
@@ -528,8 +561,8 @@ class SoundpadPage(QWidget):
         self._media_volume_up_btn.setIconSize(QSize(16, 16))
         self._media_volume_up_btn.setToolTip("Громче")
         self._media_volume_up_btn.clicked.connect(lambda: self._step_volume(1))
-        controls_row.addWidget(self._media_volume_up_btn)
-        controls_row.addStretch(1)
+        volume_row.addWidget(self._media_volume_up_btn)
+        controls_row.addLayout(volume_row, 0, 2, Qt.AlignRight | Qt.AlignVCenter)
         media_layout.addLayout(controls_row)
         layout.addWidget(media_bar)
 
@@ -611,6 +644,7 @@ class SoundpadPage(QWidget):
                 pass
         self._select_db_combo(self._mic_volume_combo, mic_db)
         self._select_db_combo(self._self_volume_combo, self_db)
+        self._sync_media_self_slider(self_db)
         to_mic = bool(settings.get("soundpad_to_mic", True))
         to_hp = bool(settings.get("soundpad_to_headphones", True))
         for button, value in ((self._to_mic_btn, to_mic), (self._to_hp_btn, to_hp)):
@@ -658,6 +692,7 @@ class SoundpadPage(QWidget):
         self._clear_cards()
         for index, sound in enumerate(self._sounds):
             card = SoundCard(sound, self)
+            card.apply_theme(self._theme)
             card.play_requested.connect(self.play_sound)
             card.remove_requested.connect(self.remove_sound)
             card.hotkey_changed.connect(self.set_sound_hotkey)
@@ -883,6 +918,12 @@ class SoundpadPage(QWidget):
             if target_id:
                 self.play_sound(target_id)
         elif action == "pause":
+            if not self._active_sound_id():
+                fallback = self._sound_order_id() or (
+                    str(self._sounds[0].get("id") or "") if self._sounds else ""
+                )
+                if fallback and any(str(item.get("id") or "") == fallback for item in self._sounds):
+                    self._current_id = fallback
             self._toggle_pause()
         elif action == "stop":
             self.stop_all()
@@ -1089,6 +1130,7 @@ class SoundpadPage(QWidget):
         db = nearest_db_preset(value)
         if hasattr(self, "_media_volume_label"):
             self._media_volume_label.setText(format_db(db))
+        self._sync_media_self_slider(db)
         if self._audio is not None:
             try:
                 self._audio.set_self_volume(db_to_gain(db))
@@ -1099,6 +1141,54 @@ class SoundpadPage(QWidget):
         except Exception:
             pass
 
+    def _sync_media_self_slider(self, db: int) -> None:
+        slider = getattr(self, "_media_self_slider", None)
+        if slider is None:
+            return
+        preset = nearest_db_preset(db)
+        try:
+            index = GAIN_DB_PRESETS.index(preset)
+        except ValueError:
+            index = GAIN_DB_PRESETS.index(0)
+        if slider.value() == index:
+            return
+        slider.blockSignals(True)
+        slider.setValue(index)
+        slider.blockSignals(False)
+
+    def _on_media_self_slider_changed(self, index: int) -> None:
+        if not 0 <= int(index) < len(GAIN_DB_PRESETS):
+            return
+        self.set_self_db(GAIN_DB_PRESETS[int(index)])
+
+    def _primary_icon_color(self) -> str:
+        return str(self._colors.get("accent_text") or "#FFFFFF")
+
+    def _refresh_control_icons(self) -> None:
+        color = str(self._colors.get("text") or "#FFFFFF")
+        if hasattr(self, "_settings_btn"):
+            self._settings_btn.setIcon(_minimal_icon("gear", color))
+        if hasattr(self, "_media_prev_btn"):
+            self._media_prev_btn.setIcon(_minimal_icon("prev", color))
+        if hasattr(self, "_media_next_btn"):
+            self._media_next_btn.setIcon(_minimal_icon("next", color))
+        if hasattr(self, "_media_volume_down_btn"):
+            self._media_volume_down_btn.setIcon(_minimal_icon("minus", color))
+        if hasattr(self, "_media_volume_up_btn"):
+            self._media_volume_up_btn.setIcon(_minimal_icon("plus", color))
+
+    def apply_theme(self, theme: dict[str, Any]) -> None:
+        self._theme = dict(theme or {})
+        self._colors = resolve_colors(self._theme)
+        self._refresh_control_icons()
+        if hasattr(self, "_media_title"):
+            self._update_media_bar()
+        for card in self._cards:
+            try:
+                card.apply_theme(self._theme)
+            except Exception:
+                pass
+
     def _is_audio_playing(self) -> bool:
         if self._audio is None:
             return False
@@ -1106,6 +1196,21 @@ class SoundpadPage(QWidget):
             return bool(self._audio.is_playing)
         except Exception:
             return False
+
+    def _is_audio_paused(self) -> bool:
+        if self._audio is None:
+            return False
+        try:
+            return bool(self._audio.is_paused)
+        except Exception:
+            return False
+
+    def _active_sound_id(self) -> str:
+        if not self._current_id:
+            return ""
+        if any(str(item.get("id") or "") == self._current_id for item in self._sounds):
+            return self._current_id
+        return ""
 
     def _update_media_bar(self) -> None:
         if not hasattr(self, "_media_title"):
@@ -1117,34 +1222,51 @@ class SoundpadPage(QWidget):
         if self._current_id and sound is None:
             self._current_id = ""
             self._paused = False
+        playing = self._is_audio_playing()
+        paused = bool(self._paused or self._is_audio_paused())
         if sound is None or not self._current_id:
             title = "Ничего не воспроизводится"
         else:
             name = str(sound.get("name") or "Звук")
-            if self._paused:
-                title = f"Пауза: {name}"
-            elif self._is_audio_playing():
+            if playing:
                 title = f"Сейчас: {name}"
+            elif paused:
+                title = f"Пауза: {name}"
             else:
                 title = f"Выбран: {name}"
         self._media_title.setText(title)
         has_sounds = bool(self._sounds)
+        active = bool(self._current_id and has_sounds)
         self._media_prev_btn.setEnabled(has_sounds)
         self._media_next_btn.setEnabled(has_sounds)
-        can_pause = bool(
-            self._current_id
-            and self._audio is not None
-            and (self._paused or self._is_audio_playing())
-        )
-        self._media_pause_btn.setEnabled(can_pause)
-        self._media_pause_btn.setIcon(_minimal_icon("play" if self._paused else "pause"))
-        self._media_pause_btn.setToolTip("Продолжить" if self._paused else "Пауза")
+        self._media_pause_btn.setEnabled(active)
+        if active and not playing:
+            icon_kind, tooltip = ("play", "Продолжить") if paused else ("play", "Воспроизвести заново")
+        else:
+            icon_kind, tooltip = ("pause", "Пауза")
+        if active:
+            pause_color = self._primary_icon_color()
+        else:
+            pause_color = str(self._colors.get("text_dim") or "#8e8e98")
+        self._media_pause_btn.setIcon(_minimal_icon(icon_kind, pause_color))
+        self._media_pause_btn.setToolTip(tooltip)
         self._media_volume_label.setText(format_db(self.current_self_db()))
+        self._sync_media_self_slider(self.current_self_db())
         if hasattr(self, "_media_seek_slider"):
             self._media_seek_slider.setEnabled(bool(self._current_id and self._audio is not None))
 
     def _toggle_pause(self) -> None:
-        if not self._current_id or self._audio is None:
+        target_id = self._active_sound_id()
+        if not target_id or self._audio is None:
+            return
+        try:
+            playing = self._is_audio_playing()
+            paused = self._is_audio_paused()
+        except Exception:
+            playing = False
+            paused = False
+        if not playing and not paused:
+            self.play_sound(target_id)
             return
         try:
             self._paused = bool(self._audio.toggle_pause())
@@ -1154,13 +1276,22 @@ class SoundpadPage(QWidget):
         self._update_media_bar()
         self._update_media_progress()
 
+    def _sound_order_id(self) -> str:
+        if self._current_id:
+            return self._current_id
+        try:
+            active = self._audio.active_sound_id() if self._audio is not None else ""
+        except Exception:
+            active = ""
+        return str(active or "")
+
     def _play_previous(self) -> None:
-        sound_id = adjacent_sound_id(self._sounds, self._current_id, -1)
+        sound_id = adjacent_sound_id(self._sounds, self._sound_order_id(), -1)
         if sound_id:
             self.play_sound(sound_id)
 
     def _play_next(self) -> None:
-        sound_id = adjacent_sound_id(self._sounds, self._current_id, 1)
+        sound_id = adjacent_sound_id(self._sounds, self._sound_order_id(), 1)
         if sound_id:
             self.play_sound(sound_id)
 

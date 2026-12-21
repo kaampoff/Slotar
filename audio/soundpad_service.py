@@ -270,6 +270,13 @@ class SoundpadAudioService:
     def is_paused(self) -> bool:
         return self.mixer.is_paused()
 
+    def active_sound_id(self) -> str:
+        try:
+            active = self.mixer.active_sound_ids()
+        except Exception:
+            return ""
+        return str(active[0]) if active else ""
+
     @property
     def duration_seconds(self) -> float:
         active = self.mixer.duration_seconds()
