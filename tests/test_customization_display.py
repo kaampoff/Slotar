@@ -86,6 +86,9 @@ class DisplayControlsTests(unittest.TestCase):
             self.assertIn("1280 × 960", panel._res_combo.currentText())
             self.assertEqual(panel._rate_combo.currentData(), 144)
             self.assertIn("сейчас", panel._rate_combo.currentText())
+            monitors = [panel._monitor_combo.itemText(i) for i in range(panel._monitor_combo.count())]
+            self.assertTrue(any("1280×960" in item and "144 Гц" in item and "Основной монитор" in item for item in monitors))
+            self.assertTrue(any("1920×1080" in item and "60 Гц" in item and "Второй монитор" in item for item in monitors))
             # Переключаем монитор — показывается его фактическое разрешение 1920×1080
             panel._monitor_combo.setCurrentIndex(panel._monitor_combo.findData(r"\\.\DISPLAY2"))
             self.app.processEvents()
@@ -269,6 +272,34 @@ class ThemesAndBackgroundsTests(unittest.TestCase):
             painter.end()
         bg.apply_settings(True, "static", 60, 100)
         self.assertEqual(bg._speed, 1.0)
+
+    def test_confirm_overlay_inside_slotar_window(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QWidget
+
+        from ui import widgets
+
+        host = QWidget()
+        host.resize(900, 650)
+        host.show()
+        self.app.processEvents()
+        overlay = widgets.ConfirmOverlay(host, "Убрать встроенную тему?", "Тема будет убрана из списка.", confirm_text="Убрать", danger=True)
+        overlay.show_overlay()
+        self.app.processEvents()
+        self.assertFalse(overlay.isWindow())
+        self.assertEqual(overlay.parentWidget(), host)
+        results = []
+        overlay.closed_overlay.connect(results.append)
+        overlay._ok_btn.click()
+        self.assertEqual(results, [True])
+
+        overlay2 = widgets.ConfirmOverlay(host, "Убрать встроенную тему?", "Тема будет убрана из списка.", confirm_text="Убрать", danger=True)
+        overlay2.show_overlay()
+        self.app.processEvents()
+        results2 = []
+        overlay2.closed_overlay.connect(results2.append)
+        overlay2._cancel_btn.click()
+        self.assertEqual(results2, [False])
 
     def test_tagline_and_fullscreen_primary_only(self):
         from PySide6.QtCore import QRect

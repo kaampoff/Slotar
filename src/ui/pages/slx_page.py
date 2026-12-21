@@ -348,6 +348,10 @@ class SlxPage(QWidget):
                 pass
 
     def capture_region(self) -> None:
+        app = QApplication.instance()
+        if app is not None and app.activeModalWidget() is not None:
+            self.notify.emit(tr("Сначала закройте открытое окно, затем повторите снимок"), "warning")
+            return
         self.close_overlay()
         try:
             image, geometry = capture_virtual_screen()

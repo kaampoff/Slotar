@@ -691,15 +691,11 @@ class SlxCaptureOverlay(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         app = QApplication.instance()
-        if app is not None and not self._filter_installed():
+        if app is not None:
             app.installEventFilter(self)
         self.raise_()
         self.activateWindow()
         self.setFocus(Qt.ActiveWindowFocusReason)
-        try:
-            self.grabKeyboard()
-        except Exception:
-            pass
 
     def _filter_installed(self) -> bool:
         return True
@@ -709,10 +705,6 @@ class SlxCaptureOverlay(QWidget):
         self.raise_()
         self.activateWindow()
         self.setFocus(Qt.ActiveWindowFocusReason)
-        try:
-            self.grabKeyboard()
-        except Exception:
-            pass
 
     def _cleanup(self) -> None:
         app = QApplication.instance()
@@ -728,10 +720,6 @@ class SlxCaptureOverlay(QWidget):
             except Exception:
                 pass
             self._text_edit = None
-        try:
-            self.releaseKeyboard()
-        except Exception:
-            pass
         self._toolbar.hide()
         self._drag_kind = None
 

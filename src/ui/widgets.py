@@ -7,6 +7,7 @@ from typing import Any
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
+    QEventLoop,
     QPoint,
     QPropertyAnimation,
     QRectF,
@@ -483,7 +484,131 @@ class SearchEdit(QLineEdit):
         self._clear_btn.apply_theme(theme)
 
 
+class ConfirmOverlay(QWidget):
+    """Подтверждение поверх окна Slotar — без отдельного окна Windows."""
+
+    closed_overlay = Signal(bool)
+
+    def __init__(
+        self,
+        parent: QWidget,
+        title: str,
+        message: str,
+        confirm_text: str = "Подтвердить",
+        cancel_text: str = "Отмена",
+        danger: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("ConfirmOverlay")
+        self.setAttribute(Qt.WA_StyledBackground, False)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._panel = QFrame(self)
+        self._panel.setObjectName("QuickSettingsPanel")
+        self._panel.setProperty("_qss_dynamic", True)
+        self._panel.setFixedWidth(460)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setAlignment(Qt.AlignCenter)
+        root.addWidget(self._panel)
+        layout = QVBoxLayout(self._panel)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(12)
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        title_label = QLabel(title, self._panel)
+        title_label.setStyleSheet("font-size: 18px; font-weight: 800;")
+        title_label.setWordWrap(True)
+        header.addWidget(title_label, 1)
+        close_btn = QPushButton("×", self._panel)
+        close_btn.setObjectName("Ghost")
+        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setFixedSize(30, 30)
+        close_btn.setStyleSheet("font-size: 18px; font-weight: 600;")
+        close_btn.setToolTip("Отмена")
+        close_btn.clicked.connect(self.cancel)
+        header.addWidget(close_btn, 0, Qt.AlignTop)
+        layout.addLayout(header)
+        message_label = QLabel(message, self._panel)
+        message_label.setObjectName("Muted")
+        message_label.setWordWrap(True)
+        layout.addWidget(message_label)
+        layout.addSpacing(6)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
+        self._cancel_btn = QPushButton(cancel_text, self._panel)
+        self._cancel_btn.setObjectName("Secondary")
+        self._cancel_btn.setCursor(Qt.PointingHandCursor)
+        self._cancel_btn.clicked.connect(self.cancel)
+        buttons.addWidget(self._cancel_btn)
+        self._ok_btn = QPushButton(confirm_text, self._panel)
+        self._ok_btn.setObjectName("Danger" if danger else "Primary")
+        self._ok_btn.setCursor(Qt.PointingHandCursor)
+        self._ok_btn.clicked.connect(self.confirm)
+        buttons.addWidget(self._ok_btn)
+        layout.addLayout(buttons)
+        self._result = False
+
+    def confirm(self) -> None:
+        if self._result:
+            return
+        self._result = True
+        self.hide()
+        self.closed_overlay.emit(True)
+
+    def cancel(self) -> None:
+        self._result = False
+        self.hide()
+        self.closed_overlay.emit(False)
+
+    def show_overlay(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            self.setGeometry(parent.rect())
+        elif self.window() is not None:
+            self.setGeometry(self.window().rect())
+        self.show()
+        self.raise_()
+        self.setFocus(Qt.OtherFocusReason)
+        try:
+            fade_in_overlay(self)
+        except Exception:
+            pass
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        parent = self.parentWidget()
+        if parent is not None and self.geometry() != parent.rect():
+            self.setGeometry(parent.rect())
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 150))
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        panel_rect = self._panel.geometry()
+        if not panel_rect.contains(event.position().toPoint()):
+            self.cancel()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Escape:
+            self.cancel()
+            event.accept()
+            return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.confirm()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class ConfirmDialog(QDialog):
+    """Отдельный диалог (используется только вне главного окна)."""
+
     def __init__(
         self,
         parent: QWidget | None,
@@ -530,6 +655,24 @@ class ConfirmDialog(QDialog):
         fade_in_window(self)
 
 
+def _overlay_host(parent: QWidget | None) -> QWidget | None:
+    """Окно Slotar, в которое встраивается подтверждение вместо отдельного окна."""
+    if parent is None:
+        return None
+    try:
+        from ui.main_window import MainWindow
+
+        current = parent
+        while current is not None:
+            if isinstance(current, MainWindow):
+                host = current._root if hasattr(current, "_root") and current._root is not None else current
+                return host
+            current = current.parentWidget()
+    except Exception:
+        pass
+    return None
+
+
 def confirm(
     parent: QWidget | None,
     title: str,
@@ -537,6 +680,20 @@ def confirm(
     confirm_text: str = "Подтвердить",
     danger: bool = False,
 ) -> bool:
+    host = _overlay_host(parent)
+    if host is not None and host.isVisible():
+        overlay = ConfirmOverlay(host, title, message, confirm_text=confirm_text, danger=danger)
+        loop = QEventLoop()
+        overlay.closed_overlay.connect(loop.quit)
+        overlay.show_overlay()
+        loop.exec()
+        result = bool(overlay._result)
+        try:
+            overlay.hide()
+            overlay.deleteLater()
+        except Exception:
+            pass
+        return result
     dark = True
     window = parent.window() if parent is not None else None
     if window is not None and hasattr(window, "theme"):

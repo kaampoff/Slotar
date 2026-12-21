@@ -1093,3 +1093,10 @@ TRANSLATIONS.update(
         "Экран: ": "Display: ",
     }
 )
+
+TRANSLATIONS.update(
+    {
+        "Сначала закройте открытое окно, затем повторите снимок": "Close the open dialog first, then try the screenshot again",
+        "Отмена": "Cancel",
+    }
+)

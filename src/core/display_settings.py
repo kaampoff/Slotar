@@ -109,11 +109,41 @@ def _device_name(name: str = "") -> str:
     return name or primary_device_name()
 
 
+def _monitor_model_from_device_id(device_id: str) -> str:
+    """Достаёт модель монитора из реестра Windows (FriendlyName), например MSI MP241X."""
+    text = str(device_id or "").strip()
+    if not text:
+        return ""
+    try:
+        import re
+        import winreg
+    except Exception:
+        return ""
+    normalized = text.replace("\\\\?\\", "").replace("\\", "#")
+    parts = [part for part in normalized.split("#") if part]
+    if len(parts) >= 3 and parts[0].upper() == "DISPLAY":
+        subkey = f"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\{parts[1]}\\{parts[2]}"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey, 0, winreg.KEY_READ) as key:
+                value, _kind = winreg.QueryValueEx(key, "FriendlyName")
+        except OSError:
+            value = ""
+        if isinstance(value, str) and value.strip():
+            tail = value.split(";")[-1]
+            matches = re.findall(r"\(([^()]*)\)", tail)
+            if matches:
+                model = matches[-1].strip()
+                if model and model.lower() not in ("generic pnp monitor", "generic monitor", "%1"):
+                    return model
+    return ""
+
+
 def list_displays() -> list[dict[str, Any]]:
     """Список активных экранов Windows: device, name, primary, current."""
     if _available() and hasattr(_user32, "EnumDisplayDevicesW"):
         result: list[dict[str, Any]] = []
         index = 0
+        screen_number = 0
         while True:
             device = DISPLAY_DEVICEW()
             device.cb = ctypes.sizeof(DISPLAY_DEVICEW)
@@ -122,21 +152,40 @@ def list_displays() -> list[dict[str, Any]]:
             index += 1
             if not (device.StateFlags & DISPLAY_DEVICE_ACTIVE):
                 continue
+            screen_number += 1
             name = str(device.DeviceName)
             monitor_name = ""
+            monitor_id = ""
             try:
                 monitor = DISPLAY_DEVICEW()
                 monitor.cb = ctypes.sizeof(DISPLAY_DEVICEW)
-                if _user32.EnumDisplayDevicesW(name, 0, ctypes.byref(monitor), 0):
+                if _user32.EnumDisplayDevicesW(name, 0, ctypes.byref(monitor), 1):
                     monitor_name = str(monitor.DeviceString or "").strip()
+                    monitor_id = str(monitor.DeviceID or "").strip()
+                if not monitor_id:
+                    monitor = DISPLAY_DEVICEW()
+                    monitor.cb = ctypes.sizeof(DISPLAY_DEVICEW)
+                    if _user32.EnumDisplayDevicesW(name, 0, ctypes.byref(monitor), 0):
+                        monitor_name = monitor_name or str(monitor.DeviceString or "").strip()
+                        monitor_id = str(monitor.DeviceID or "").strip()
             except Exception:
                 monitor_name = ""
             adapter_name = str(device.DeviceString or "").strip()
-            title = monitor_name or adapter_name or name
+            model = _monitor_model_from_device_id(monitor_id)
+            generic = {"generic pnp monitor", "generic monitor"}
+            if model:
+                title = model
+            elif monitor_name and monitor_name.lower() not in generic:
+                title = monitor_name
+            elif adapter_name:
+                title = adapter_name
+            else:
+                title = f"Экран {screen_number}"
             result.append(
                 {
                     "device": name,
                     "name": title,
+                    "monitor_name": monitor_name,
                     "adapter": adapter_name,
                     "primary": bool(device.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE),
                     "current": current_mode(name),
@@ -148,7 +197,7 @@ def list_displays() -> list[dict[str, Any]]:
     primary = primary_device_name()
     if not primary:
         return []
-    return [{"device": primary, "name": primary, "primary": True, "current": current_mode(primary)}]
+    return [{"device": primary, "name": "Экран 1", "primary": True, "current": current_mode(primary)}]
 
 
 def current_mode(device: str = "") -> dict[str, int] | None:

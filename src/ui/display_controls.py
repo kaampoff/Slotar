@@ -163,12 +163,14 @@ class DisplaySettingsPanel(QWidget):
             previous = str(self._monitor_combo.currentData() or "")
             self._monitor_combo.blockSignals(True)
             self._monitor_combo.clear()
-            same_names = sum(1 for item in displays if str(item.get("name") or "") == str(displays[0].get("name") or "")) > 1 if displays else False
             for item in displays:
                 title = str(item.get("name") or item.get("device") or "Экран")
                 device_title = str(item.get("device") or "")
-                if same_names and device_title:
-                    title += f" · {device_title}"
+                current = item.get("current") or {}
+                if current.get("width") and current.get("height"):
+                    title += f" · {current.get('width')}×{current.get('height')}"
+                    if current.get("refresh"):
+                        title += f", {current.get('refresh')} Гц"
                 if item.get("primary"):
                     title += " (основной)"
                 self._monitor_combo.addItem(title, device_title)

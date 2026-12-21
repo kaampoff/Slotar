@@ -310,6 +310,42 @@ class SlxUiTests(unittest.TestCase):
             saved_files = list(Path(folder).glob("SlX_*.png"))
             self.assertEqual(len(saved_files), 1)
 
+    def test_capture_region_does_not_start_over_modal_dialog(self):
+        import ui.pages.slx_page as slx_page_module
+        from ui.pages.slx_page import SlxPage
+
+        class FakeHotkey:
+            def register(self, hotkey, callback):
+                return True, ""
+
+            def unregister(self):
+                return None
+
+        class FakeConfig:
+            def __init__(self):
+                self.data = {"slx_hotkey_full": "", "slx_hotkey_bar": ""}
+
+            def settings(self):
+                return self.data
+
+            def update_settings(self, **kwargs):
+                self.data.update(kwargs)
+
+        folder = tempfile.mkdtemp(prefix="slx-modal-", dir=tempfile.gettempdir())
+        with mock.patch.object(slx_page_module, "GlobalHotkey", FakeHotkey), \
+                mock.patch.dict(os.environ, {"SLOTAR_SLX_DIR": folder}):
+            page = SlxPage(FakeConfig())
+            self.addCleanup(page.shutdown)
+            messages = []
+            page.notify.connect(lambda text, tone: messages.append((text, tone)))
+            with mock.patch.object(QApplication, "activeModalWidget", return_value=object()), \
+                    mock.patch.object(slx_page_module, "capture_virtual_screen") as capture_mock:
+                page.capture_region()
+            self.assertIsNone(page._overlay)
+            capture_mock.assert_not_called()
+            self.assertTrue(messages)
+            self.assertEqual(messages[-1][1], "warning")
+
     def test_panel_hotkey_opens_sharex_overlay_with_tools(self):
         from PySide6.QtCore import QPoint, QPointF, QRect
         from PySide6.QtGui import QImage
