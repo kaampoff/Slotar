@@ -77,7 +77,8 @@ class AnimatedBackground(QWidget):
         self._last_tick = time.perf_counter()
         self._seeds: list[tuple[float, ...]] = []
         self._timer = QTimer(self)
-        self._timer.setInterval(33)
+        self._timer.setInterval(50)
+        self._timer.setTimerType(Qt.CoarseTimer)
         self._timer.timeout.connect(self._tick)
         self._build_seeds()
 
@@ -695,7 +696,8 @@ class EffectsOverlay(QWidget):
         self._last_tick = time.perf_counter()
         self._flakes: list[tuple[float, ...]] = []
         self._timer = QTimer(self)
-        self._timer.setInterval(33)
+        self._timer.setInterval(50)
+        self._timer.setTimerType(Qt.CoarseTimer)
         self._timer.timeout.connect(self._tick)
         self._build_flakes()
 

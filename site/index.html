@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slotar - пульт управления программами</title>
+<meta name="description" content="Slotar - бесплатная программа для Windows 10 и 11: плитки включают и выключают приложения одним нажатием. Внутри саундпад, скриншотер SlX, автокликер и мониторинг.">
+<style>
+  :root {
+    --bg: #09090c;
+    --surface: #101115;
+    --surface-2: #15161b;
+    --surface-3: #1a1b21;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.15);
+    --text: #f2f1f4;
+    --soft: #a1a0aa;
+    --dim: #6c6b76;
+    --pink: #f04a72;
+    --pink-soft: rgba(240, 74, 114, 0.12);
+    --pink-line: rgba(240, 74, 114, 0.36);
+    --amber: #e49a52;
+    --mint: #45c99b;
+    --blue: #5c9ee8;
+    --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    --pad: clamp(18px, 4vw, 40px);
+    --max: 1200px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.55;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  img { display: block; max-width: 100%; height: auto; }
+
+  a { color: inherit; }
+
+  svg { display: block; }
+
+  .wrap {
+    width: min(var(--max), calc(100% - var(--pad) * 2));
+    margin: 0 auto;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--pink);
+    outline-offset: 3px;
+  }
+
+  /* ---------- Header ---------- */
+  .top {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: rgba(9, 9, 12, 0.86);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .top .wrap {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    height: 62px;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    text-decoration: none;
+    font-family: var(--display);
+    font-weight: 800;
+    font-size: 15px;
+    letter-spacing: 0.18em;
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    overflow: hidden;
+    flex: none;
+    background: #fff;
+    box-shadow: 0 0 0 1px var(--line-strong);
+  }
+  .brand-mark img { width: 100%; height: 100%; object-fit: cover; }
+
+  .top-nav {
+    margin-left: auto;
+    display: flex;
+    gap: 24px;
+    font-size: 14px;
+    color: var(--soft);
+  }
+
+  .top-nav a { text-decoration: none; transition: color .15s ease; }
+  .top-nav a:hover { color: var(--text); }
+
+  .discord-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    color: var(--soft);
+    text-decoration: none;
+    transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+  }
+  .discord-btn:hover { background: #5865f2; border-color: #5865f2; color: #fff; }
+
+  .header-cta {
+    display: inline-flex;
+    align-items: center;
+    height: 36px;
+    padding: 0 15px;
+    border-radius: 10px;
+    background: var(--pink);
+    color: #14060b;
+    font-weight: 700;
+    font-size: 14px;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color .15s ease;
+  }
+  .header-cta:hover { background: #ff6186; }
+
+  /* ---------- Hero ---------- */
+  .hero { padding: 58px 0 0; }
+
+  .hero-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: clamp(28px, 4.5vw, 64px);
+    align-items: center;
+  }
+
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--soft);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 5px 13px;
+    margin: 0 0 20px;
+  }
+
+  .hero-badge::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--mint);
+  }
+
+  h1 {
+    font-family: var(--display);
+    font-weight: 800;
+    font-size: clamp(42px, 5.6vw, 76px);
+    line-height: 0.98;
+    letter-spacing: -0.035em;
+    margin: 0 0 22px;
+  }
+
+  h1 em {
+    font-style: normal;
+    color: var(--pink);
+  }
+
+  .hero-copy {
+    max-width: 50ch;
+    color: var(--soft);
+    font-size: 17.5px;
+    margin: 0 0 28px;
+  }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 20px;
+    margin-bottom: 30px;
+  }
+
+  .btn-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    height: 50px;
+    padding: 0 22px;
+    border-radius: 12px;
+    background: var(--pink);
+    color: #14060b;
+    font-weight: 700;
+    font-size: 15px;
+    text-decoration: none;
+    transition: background-color .15s ease, transform .15s ease;
+  }
+  .btn-main:hover { background: #ff6186; transform: translateY(-1px); }
+  .btn-main::after { content: "↓"; font-weight: 700; }
+
+  .btn-quiet {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text);
+    text-decoration: none;
+    border-bottom: 1px solid var(--line-strong);
+    padding-bottom: 2px;
+    transition: color .15s ease, border-color .15s ease;
+  }
+  .btn-quiet:hover { color: var(--pink); border-color: var(--pink); }
+
+  .trait-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 22px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    font-size: 13.5px;
+    color: var(--soft);
+  }
+
+  .trait-row span { display: inline-flex; align-items: center; gap: 8px; }
+  .trait-row span::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--dim);
+  }
+
+  .hero-visual {
+    position: relative;
+  }
+
+  .hero-frame {
+    position: relative;
+    border-radius: 18px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    padding: 10px;
+    box-shadow: 0 40px 90px -40px rgba(0, 0, 0, 0.9);
+  }
+
+  .hero-frame img { width: 100%; border-radius: 11px; }
+
+  .hero-caption {
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+    margin-top: 12px;
+    padding: 0 4px;
+    font-size: 12.5px;
+    color: var(--dim);
+  }
+
+  /* ---------- Sections ---------- */
+  .section { padding: 84px 0 0; }
+
+  .section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 28px;
+    margin-bottom: 26px;
+  }
+
+  h2 {
+    font-family: var(--display);
+    font-weight: 800;
+    font-size: clamp(28px, 3.6vw, 44px);
+    line-height: 1.02;
+    letter-spacing: -0.03em;
+    margin: 0;
+  }
+
+  .section-side {
+    color: var(--soft);
+    max-width: 40ch;
+    font-size: 15px;
+    margin: 0;
+    text-align: right;
+  }
+
+  /* ---------- Gallery ---------- */
+  .gallery {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .shot {
+    appearance: none;
+    font: inherit;
+    color: inherit;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 8px;
+    cursor: pointer;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    transition: border-color .16s ease, transform .16s ease, background-color .16s ease;
+  }
+
+  .shot:hover {
+    border-color: var(--pink-line);
+    background: var(--surface-2);
+    transform: translateY(-4px);
+  }
+
+  .shot img {
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    object-fit: cover;
+    object-position: top center;
+    border-radius: 10px;
+  }
+
+  .shot strong {
+    font-family: var(--display);
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    padding: 0 4px 3px;
+  }
+
+  /* ---------- Feature tiles ---------- */
+  .features {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .feature {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    overflow: hidden;
+    transition: border-color .18s ease, transform .18s ease;
+  }
+
+  .feature:hover {
+    border-color: var(--line-strong);
+    transform: translateY(-3px);
+  }
+
+  .feature-shot {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .feature-shot img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
+    transition: transform .3s ease;
+  }
+
+  .feature:hover .feature-shot img { transform: scale(1.03); }
+
+  .feature-body {
+    padding: 20px 22px 22px;
+  }
+
+  .feature h3 {
+    font-family: var(--display);
+    font-weight: 700;
+    font-size: 20px;
+    letter-spacing: -0.02em;
+    margin: 0 0 7px;
+  }
+
+  .feature p {
+    margin: 0;
+    color: var(--soft);
+    font-size: 14.5px;
+    max-width: 52ch;
+  }
+
+  .feature.wide { grid-column: 1 / -1; }
+  .feature.wide .feature-body { display: flex; align-items: baseline; justify-content: space-between; gap: 30px; flex-wrap: wrap; }
+  .feature.wide p { max-width: 64ch; }
+
+  /* ---------- Demo ---------- */
+  .demo-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 0.42fr) minmax(0, 0.58fr);
+    gap: clamp(24px, 4vw, 56px);
+    align-items: center;
+  }
+
+  .demo-copy p { color: var(--soft); margin: 0 0 12px; max-width: 40ch; }
+  .demo-note { font-size: 12.5px; color: var(--dim); }
+
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .tile {
+    appearance: none;
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 16px;
+    min-height: 156px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: flex-start;
+    text-align: left;
+    transition: background-color .16s ease, border-color .16s ease, color .16s ease, transform .16s ease;
+  }
+
+  .tile:hover { border-color: var(--line-strong); transform: translateY(-3px); }
+
+  .tile .top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+
+  .tile .glyph {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--surface-3);
+    color: var(--soft);
+    display: grid;
+    place-items: center;
+    font-family: var(--display);
+    font-weight: 800;
+    font-size: 15px;
+  }
+
+  .tile .flag {
+    font-size: 11px;
+    letter-spacing: .07em;
+    color: var(--dim);
+  }
+
+  .tile .name { font-family: var(--display); font-weight: 700; font-size: 19px; letter-spacing: -0.02em; }
+
+  .tile[aria-pressed="true"] {
+    background: var(--pink);
+    border-color: var(--pink);
+    color: #14060b;
+  }
+  .tile[aria-pressed="true"] .glyph { background: rgba(9, 9, 12, 0.25); color: #14060b; }
+  .tile[aria-pressed="true"] .flag { color: rgba(20, 6, 11, 0.7); }
+
+  .demo-status {
+    grid-column: 1 / -1;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 13px 16px;
+    font-size: 14px;
+    color: var(--soft);
+  }
+  .demo-status strong { color: var(--text); }
+
+  /* ---------- Tools ---------- */
+  .tools {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .tool {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    transition: border-color .18s ease, transform .18s ease, background-color .18s ease;
+  }
+
+  .tool:hover { border-color: var(--line-strong); background: var(--surface-2); transform: translateY(-3px); }
+
+  .tool-title {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .tool-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    display: grid;
+    place-items: center;
+    background: var(--surface-3);
+    border: 1px solid var(--line);
+  }
+  .tool-icon svg { width: 19px; height: 19px; }
+  .t-sound .tool-icon { color: var(--pink); }
+  .t-slx .tool-icon { color: var(--blue); }
+  .t-click .tool-icon { color: var(--amber); }
+
+  .tool h3 {
+    font-family: var(--display);
+    font-weight: 700;
+    font-size: 22px;
+    letter-spacing: -0.02em;
+    margin: 0;
+  }
+
+  .tool p { margin: 0; color: var(--soft); font-size: 14.5px; }
+
+  .tool ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+  .tool li { position: relative; padding-left: 16px; font-size: 14px; color: var(--soft); }
+  .tool li::before { content: ""; position: absolute; left: 0; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); }
+
+  /* ---------- Download ---------- */
+  .download {
+    margin-top: 84px;
+    padding: 68px 0 34px;
+    border-top: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(240, 74, 114, 0.07), transparent 55%);
+  }
+
+  .download-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    gap: clamp(26px, 4vw, 64px);
+    align-items: center;
+    padding-bottom: 44px;
+  }
+
+  .download h2 { margin-bottom: 13px; }
+  .download p { max-width: 48ch; margin: 0; color: var(--soft); }
+
+  .download-side { display: grid; gap: 14px; }
+
+  .download-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    border-radius: 15px;
+    padding: 18px 20px;
+    background: var(--pink);
+    color: #14060b;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 18px;
+    transition: background-color .15s ease, transform .15s ease;
+  }
+  .download-main span { font-size: 12.5px; font-weight: 500; color: rgba(20, 6, 11, 0.72); text-align: right; }
+  .download-main:hover { background: #ff6186; transform: translateY(-2px); }
+
+  .download-links { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px; color: var(--soft); }
+  .download-links a { text-decoration: none; border-bottom: 1px solid var(--line-strong); padding-bottom: 1px; transition: color .15s ease, border-color .15s ease; }
+  .download-links a:hover { color: var(--text); border-color: var(--text); }
+
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 24px;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    font-size: 12.5px;
+    color: var(--dim);
+  }
+
+  /* ---------- Lightbox ---------- */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(5, 5, 8, 0.92);
+    backdrop-filter: blur(10px);
+  }
+  .lightbox[open] { display: flex; }
+
+  .lightbox-panel {
+    position: relative;
+    width: min(1120px, 100%);
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 20px;
+    padding: 12px;
+    display: grid;
+    gap: 12px;
+    box-shadow: 0 50px 120px -40px #000;
+  }
+
+  .lightbox-panel img { width: 100%; max-height: 74vh; object-fit: contain; border-radius: 12px; background: var(--bg); }
+
+  .lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 6px 4px; }
+  .lightbox-bar strong { font-family: var(--display); font-size: 18px; letter-spacing: -0.01em; }
+  .lightbox-actions { display: flex; gap: 8px; flex: none; }
+
+  .icon-btn {
+    appearance: none;
+    font: inherit;
+    cursor: pointer;
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--text);
+    display: grid;
+    place-items: center;
+    font-size: 17px;
+    transition: border-color .15s ease, color .15s ease;
+  }
+  .icon-btn:hover { border-color: var(--pink); color: var(--pink); }
+
+  /* ---------- Responsive ---------- */
+  @media (max-width: 1020px) {
+    .hero-grid { grid-template-columns: 1fr; }
+    .gallery { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .demo-grid { grid-template-columns: 1fr; }
+    .tools { grid-template-columns: 1fr; }
+    .download-grid { grid-template-columns: 1fr; }
+    .top-nav { display: none; }
+    .top .wrap { justify-content: space-between; }
+  }
+
+  @media (max-width: 680px) {
+    .hero { padding-top: 36px; }
+    .section { padding-top: 60px; }
+    .section-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+    .section-side { text-align: left; }
+    .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .features { grid-template-columns: 1fr; }
+    .feature.wide .feature-body { flex-direction: column; gap: 6px; }
+    .tiles { grid-template-columns: 1fr; }
+    .tile { min-height: 110px; }
+    .download { margin-top: 60px; padding-top: 46px; }
+    .download-main { flex-direction: column; align-items: flex-start; gap: 4px; font-size: 16px; }
+    .download-main span { text-align: left; }
+    .hero-caption { flex-direction: column; gap: 2px; }
+    .feature-body { padding: 16px 16px 18px; }
+    .tool { padding: 18px; }
+    .demo-grid > *, .download-grid > *, .section-head > * { min-width: 0; }
+    .lightbox { padding: 10px; }
+    .lightbox-bar { flex-direction: column; align-items: flex-start; }
+    .lightbox-actions { align-self: flex-end; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Slotar - на главную">
+      <span class="brand-mark" aria-hidden="true"><img src="assets/app-icon.png" alt=""></span>
+      SLOTAR
+    </a>
+    <nav class="top-nav" aria-label="Разделы сайта">
+      <a href="#screens">Экраны</a>
+      <a href="#features">Что умеет</a>
+      <a href="#demo">Плитки</a>
+      <a href="#tools">Инструменты</a>
+    </nav>
+    <a class="discord-btn" href="https://discord.com/invite/CGJx5MYj6w" target="_blank" rel="noopener" aria-label="Discord-сообщество Slotar" title="Discord-сообщество Slotar">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true"><path d="M20.317 4.369a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.291a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.099.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+    </a>
+    <a class="header-cta" href="#download">Скачать</a>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-grid">
+        <div>
+          <p class="hero-badge">Windows 10 / 11 · версия 2.7.0</p>
+          <h1>Включает и выключает <em>программы</em></h1>
+          <p class="hero-copy">Slotar - пульт для Windows: нажали на плитку - приложение запустилось, нажали ещё раз - закрылось. Саундпад, скриншотер SlX и автокликер уже внутри и открываются вкладками, как в браузере.</p>
+          <div class="hero-actions">
+            <a class="btn-main" href="https://github.com/kaampoff/Slotar/releases/latest/download/SlotarSetup.exe">Скачать SlotarSetup.exe</a>
+            <a class="btn-quiet" href="#screens">Посмотреть экраны</a>
+          </div>
+          <div class="trait-row">
+            <span>Плитки ВКЛ / ВЫКЛ</span>
+            <span>Пресеты и сценарии</span>
+            <span>Саундпад и SlX</span>
+            <span>Мониторинг ПК</span>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="hero-frame">
+            <img src="assets/start.png" alt="Стартовый экран Slotar: карточки разделов, пресеты и частые приложения">
+          </div>
+          <div class="hero-caption">
+            <span>Стартовый экран Slotar 2.7.0</span>
+            <span>6 разделов, пресеты и частые приложения</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="screens">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Экраны</h2>
+        <p class="section-side">Нажмите на скриншот - он откроется целиком. Стрелки или Esc закроют просмотр.</p>
+      </div>
+
+      <div class="gallery">
+        <button class="shot" type="button" data-index="0"><img src="assets/start.png" alt="Стартовый экран Slotar"><strong>Старт</strong></button>
+        <button class="shot" type="button" data-index="1"><img src="assets/applications.png" alt="Раздел Приложения"><strong>Приложения</strong></button>
+        <button class="shot" type="button" data-index="2"><img src="assets/soundpad.png" alt="Раздел Саундпад"><strong>Саундпад</strong></button>
+        <button class="shot" type="button" data-index="3"><img src="assets/slx.png" alt="Раздел SlX"><strong>SlX</strong></button>
+        <button class="shot" type="button" data-index="4"><img src="assets/autoclicker.png" alt="Раздел Автокликер"><strong>Автокликер</strong></button>
+        <button class="shot" type="button" data-index="5"><img src="assets/themes.png" alt="Раздел Кастомизация"><strong>Темы</strong></button>
+        <button class="shot" type="button" data-index="6"><img src="assets/monitoring.png" alt="Раздел Мониторинг"><strong>Мониторинг</strong></button>
+      </div>
+    </div>
+  </section>
+
+  <div class="shot-sources" hidden aria-hidden="true">
+    <img data-index="0" src="assets/start.png" alt="Стартовый экран Slotar" data-title="Старт">
+    <img data-index="1" src="assets/applications.png" alt="Раздел Приложения" data-title="Приложения">
+    <img data-index="2" src="assets/soundpad.png" alt="Раздел Саундпад" data-title="Саундпад">
+    <img data-index="3" src="assets/slx.png" alt="Раздел SlX" data-title="SlX">
+    <img data-index="4" src="assets/autoclicker.png" alt="Раздел Автокликер" data-title="Автокликер">
+    <img data-index="5" src="assets/themes.png" alt="Раздел Кастомизация" data-title="Темы">
+    <img data-index="6" src="assets/monitoring.png" alt="Раздел Мониторинг" data-title="Мониторинг">
+  </div>
+
+  <section class="section" id="features">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Что умеет Slotar</h2>
+        <p class="section-side">Всё работает локально на компьютере. Настройки хранятся в %APPDATA%\Slotar.</p>
+      </div>
+
+      <div class="features">
+        <article class="feature">
+          <div class="feature-shot"><img src="assets/hub.png" alt="ХАБ: плитки приложений ВКЛ и ВЫКЛ"></div>
+          <div class="feature-body">
+            <h3>Плитки ВКЛ / ВЫКЛ</h3>
+            <p>Нажатие запускает приложение, повторное - закрывает. Видно статус, время работы и память. Плитки перетаскиваются и закрепляются.</p>
+          </div>
+        </article>
+
+        <article class="feature">
+          <div class="feature-shot"><img src="assets/presets.png" alt="Пресеты и сценарии"></div>
+          <div class="feature-body">
+            <h3>Пресеты и сценарии</h3>
+            <p>Цепочка «включить» или «выключить» с задержками. Запуск с плитки, из списка или глобальной горячей клавишей.</p>
+          </div>
+        </article>
+
+        <article class="feature">
+          <div class="feature-shot"><img src="assets/library.png" alt="Библиотека установленных программ"></div>
+          <div class="feature-body">
+            <h3>Библиотека программ</h3>
+            <p>Поиск по меню «Пуск», реестру и папкам установки. Или вручную: .exe, .bat, .cmd, .lnk, .ps1.</p>
+          </div>
+        </article>
+
+        <article class="feature">
+          <div class="feature-shot"><img src="assets/tabs.png" alt="Вкладки инструментов и трей"></div>
+          <div class="feature-body">
+            <h3>Вкладки и трей</h3>
+            <p>Каждый раздел и инструмент живёт в своей вкладке. Крестик сворачивает окно в трей, повторный запуск показывает уже открытое.</p>
+          </div>
+        </article>
+
+        <article class="feature">
+          <div class="feature-shot"><img src="assets/themes.png" alt="Темы и конструктор оформления"></div>
+          <div class="feature-body">
+            <h3>Темы и оформление</h3>
+            <p>19 встроенных тем и своя с живым предпросмотром, 35 анимированных фонов, снег, гирлянда и масштаб интерфейса.</p>
+          </div>
+        </article>
+
+        <article class="feature">
+          <div class="feature-shot"><img src="assets/quick-display.png" alt="Разрешение и герцовка монитора в быстрых настройках"></div>
+          <div class="feature-body">
+            <h3>Разрешение и герцовка</h3>
+            <p>Смена режима монитора в быстрых настройках. Для каждого экрана - модель, текущее разрешение и частота.</p>
+          </div>
+        </article>
+
+        <article class="feature wide">
+          <div class="feature-shot"><img src="assets/settings.png" alt="Настройки Slotar: язык, обновления и резервные копии"></div>
+          <div class="feature-body">
+            <div>
+              <h3>Автозапуск, бинды, обновления и копии</h3>
+              <p>Приложения и сценарии стартуют вместе с Windows. Горячие клавиши переназначаются в настройках. Slotar сам проверяет новые версии на GitHub и ставит их с проверкой SHA-256, а конфиг экспортируется в один файл.</p>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="demo">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Попробуйте плитки</h2>
+        <p class="section-side">Это демонстрация в браузере: на вашем компьютере ничего не запускается.</p>
+      </div>
+
+      <div class="demo-grid">
+        <div class="demo-copy">
+          <p>Нажмите на плитку - она переключится, а внизу появится список работающих приложений.</p>
+          <p class="demo-note">Демо интерфейса. Данные не отправляются и не сохраняются.</p>
+        </div>
+        <div class="tiles" role="group" aria-label="Демонстрационные плитки приложений">
+          <button class="tile" type="button" aria-pressed="false" data-name="Браузер"><span class="top"><span class="glyph" aria-hidden="true">Б</span><span class="flag">ВЫКЛ</span></span><span class="name">Браузер</span></button>
+          <button class="tile" type="button" aria-pressed="false" data-name="Мессенджер"><span class="top"><span class="glyph" aria-hidden="true">М</span><span class="flag">ВЫКЛ</span></span><span class="name">Мессенджер</span></button>
+          <button class="tile" type="button" aria-pressed="false" data-name="Терминал"><span class="top"><span class="glyph" aria-hidden="true">&gt;_</span><span class="flag">ВЫКЛ</span></span><span class="name">Терминал</span></button>
+          <div class="demo-status" id="demo-status" aria-live="polite">Включено: <strong>0</strong> из 3</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="tools">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Инструменты</h2>
+        <p class="section-side">Открываются во вкладке «Приложения», у каждого свои настройки и горячие клавиши.</p>
+      </div>
+
+      <div class="tools">
+        <article class="tool t-sound">
+          <div class="tool-title">
+            <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="7" rx="1.5"/><rect x="17" y="13" width="4" height="7" rx="1.5"/></svg></span>
+            <h3>Саундпад</h3>
+          </div>
+          <p>MP3, WAV и OGG карточками. Звук идёт в наушники и в микрофон Discord, Telegram или игры через виртуальный кабель VB-Cable.</p>
+          <ul>
+            <li>Громкость от -48 до +42 дБ раздельно для микрофона и наушников</li>
+            <li>Медиапанель: пауза, перемотка, соседние звуки, ползунок для себя</li>
+            <li>Горячие клавиши на каждый звук и на управление</li>
+            <li>Бинд паузы перезапускает закончившийся звук с начала</li>
+          </ul>
+        </article>
+
+        <article class="tool t-slx">
+          <div class="tool-title">
+            <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg></span>
+            <h3>SlX</h3>
+          </div>
+          <p>«Панель SlX» открывает выделение области поверх замороженного экрана, инструменты появляются рядом с рамкой. Enter копирует фрагмент, Esc отменяет.</p>
+          <ul>
+            <li>Размытие, пикселизация, текст, смайлики, круг и стрелка</li>
+            <li>Ручка для рисования выбранным цветом и своя палитра</li>
+            <li>Ctrl+Shift+S снимает основной монитор целиком</li>
+            <li>Папка сохранения и лента последних снимков</li>
+          </ul>
+        </article>
+
+        <article class="tool t-click">
+          <div class="tool-title">
+            <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V10"/><path d="M12 10V4.5a1.5 1.5 0 0 1 3 0V11"/><path d="M15 11V7a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-4.8-2.4L4 15.5a1.6 1.6 0 0 1 2.5-2L9 15"/></svg></span>
+            <h3>Автокликер</h3>
+          </div>
+          <p>Интервал от 10 мс, кнопка мыши, позиция курсора или выбранная точка. Запуск и остановка - глобальной клавишей.</p>
+          <ul>
+            <li>Счётчик кликов и таблица параметров</li>
+            <li>Песочница для тренировки без кликов в систему</li>
+            <li>По умолчанию запуск на F6, меняется в настройках</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="download" id="download">
+    <div class="wrap">
+      <div class="download-grid">
+        <div>
+          <h2>Скачать Slotar</h2>
+          <p>Установка в %LOCALAPPDATA%\Programs\Slotar, ярлык на рабочем столе. При удалении настройки и темы в %APPDATA%\Slotar остаются на месте.</p>
+        </div>
+        <div class="download-side">
+          <a class="download-main" href="https://github.com/kaampoff/Slotar/releases/latest/download/SlotarSetup.exe">SlotarSetup.exe <span>Windows 10 / 11 · версия 2.7.0</span></a>
+          <div class="download-links">
+            <a href="https://github.com/kaampoff/Slotar/releases">Все релизы на GitHub</a>
+            <a href="https://discord.com/invite/CGJx5MYj6w">Discord-сообщество</a>
+            <a href="https://github.com/kaampoff/Slotar">Исходный код</a>
+          </div>
+        </div>
+      </div>
+      <div class="foot">
+        <span>Slotar - полезный инструмент для повседневного пользования</span>
+        <span>2026 · Windows</span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" aria-hidden="true" hidden>
+  <div class="lightbox-panel">
+    <img id="lightbox-image" src="assets/start.png" alt="">
+    <div class="lightbox-bar">
+      <strong id="lightbox-title">Старт</strong>
+      <div class="lightbox-actions">
+        <button class="icon-btn" type="button" id="lightbox-prev" aria-label="Предыдущий экран">←</button>
+        <button class="icon-btn" type="button" id="lightbox-next" aria-label="Следующий экран">→</button>
+        <button class="icon-btn" type="button" id="lightbox-close" aria-label="Закрыть">×</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var shots = {};
+    var order = [];
+    Array.prototype.forEach.call(document.querySelectorAll(".shot-sources img"), function (item) {
+      var key = item.getAttribute("data-index");
+      shots[key] = {
+        src: item.getAttribute("src"),
+        alt: item.getAttribute("alt") || "",
+        title: item.getAttribute("data-title") || ""
+      };
+      order.push(key);
+    });
+
+    var lightbox = document.getElementById("lightbox");
+    var lightboxImage = document.getElementById("lightbox-image");
+    var lightboxTitle = document.getElementById("lightbox-title");
+    var currentKey = "0";
+    var lastFocus = null;
+
+    function renderLightbox(key) {
+      var index = order.indexOf(String(key));
+      if (index < 0) return;
+      currentKey = order[index];
+      var shot = shots[currentKey];
+      if (!shot) return;
+      lightboxImage.src = shot.src;
+      lightboxImage.alt = shot.alt;
+      lightboxTitle.textContent = shot.title;
+    }
+
+    function openLightbox(key) {
+      lastFocus = document.activeElement;
+      renderLightbox(key);
+      lightbox.hidden = false;
+      lightbox.setAttribute("open", "");
+      lightbox.setAttribute("aria-hidden", "false");
+      document.getElementById("lightbox-close").focus();
+      document.body.style.overflow = "hidden";
+    }
+
+    function closeLightbox() {
+      if (!lightbox.hasAttribute("open")) return;
+      lightbox.removeAttribute("open");
+      lightbox.hidden = true;
+      lightbox.setAttribute("aria-hidden", "true");
+      document.body.style.overflow = "";
+      if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
+    }
+
+    function stepLightbox(delta) {
+      var index = order.indexOf(currentKey);
+      if (index < 0) return;
+      var next = (index + delta + order.length) % order.length;
+      renderLightbox(order[next]);
+    }
+
+    Array.prototype.forEach.call(document.querySelectorAll(".shot"), function (card) {
+      card.addEventListener("click", function () {
+        openLightbox(card.getAttribute("data-index"));
+      });
+    });
+
+    document.getElementById("lightbox-close").addEventListener("click", closeLightbox);
+    document.getElementById("lightbox-prev").addEventListener("click", function () { stepLightbox(-1); });
+    document.getElementById("lightbox-next").addEventListener("click", function () { stepLightbox(1); });
+
+    lightbox.addEventListener("click", function (event) {
+      if (event.target === lightbox) closeLightbox();
+    });
+
+    document.addEventListener("keydown", function (event) {
+      if (!lightbox.hasAttribute("open")) return;
+      if (event.key === "Escape") closeLightbox();
+      else if (event.key === "ArrowLeft") stepLightbox(-1);
+      else if (event.key === "ArrowRight") stepLightbox(1);
+      else if (event.key === "Tab") {
+        var focusable = [document.getElementById("lightbox-prev"), document.getElementById("lightbox-next"), document.getElementById("lightbox-close")];
+        var first = focusable[0];
+        var last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    });
+
+    var tiles = Array.prototype.slice.call(document.querySelectorAll(".tile"));
+    var status = document.getElementById("demo-status");
+
+    function updateStatus() {
+      if (!status) return;
+      var running = tiles.filter(function (tile) { return tile.getAttribute("aria-pressed") === "true"; });
+      var names = running.map(function (tile) { return tile.getAttribute("data-name"); });
+      var html = "Включено: <strong>" + running.length + "</strong> из " + tiles.length;
+      if (running.length) html += ". Сейчас работают: " + names.join(", ") + ".";
+      status.innerHTML = html;
+    }
+
+    tiles.forEach(function (tile) {
+      tile.addEventListener("click", function () {
+        var pressed = tile.getAttribute("aria-pressed") === "true";
+        tile.setAttribute("aria-pressed", pressed ? "false" : "true");
+        var flag = tile.querySelector(".flag");
+        if (flag) flag.textContent = pressed ? "ВЫКЛ" : "ВКЛ";
+        updateStatus();
+      });
+    });
+  })();
+</script>
+</body>
+</html>

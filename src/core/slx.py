@@ -9,11 +9,20 @@ from typing import Any
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QPainter
 
-try:
-    from PIL import Image, ImageFilter
-except Exception:  # pragma: no cover
-    Image = None  # type: ignore[assignment]
-    ImageFilter = None  # type: ignore[assignment]
+Image = None
+ImageFilter = None
+
+
+def _pil_modules() -> tuple[Any, Any]:
+    global Image, ImageFilter
+    if Image is None or ImageFilter is None:
+        try:
+            from PIL import Image as _Image, ImageFilter as _ImageFilter
+        except Exception:  # pragma: no cover
+            return None, None
+        Image = _Image
+        ImageFilter = _ImageFilter
+    return Image, ImageFilter
 
 
 class SlxError(RuntimeError):
@@ -134,6 +143,7 @@ def list_recent_files(limit: int = 12) -> list[Path]:
 # Редактирование изображений (PIL): размытие и пикселизация
 # ---------------------------------------------------------------------------
 def qimage_to_pil(image: QImage) -> Any:
+    _pil_modules()
     if Image is None:
         raise SlxError("Библиотека Pillow недоступна")
     converted = image.convertToFormat(QImage.Format_RGBA8888)

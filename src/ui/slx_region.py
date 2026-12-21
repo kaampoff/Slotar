@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QImage, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QWidget,
@@ -36,6 +34,79 @@ TOOLS: tuple[tuple[str, str, str], ...] = (
     ("arrow", "Стрелка", "Проведите мышью от начала к концу стрелки"),
     ("pen", "Ручка", "Рисуйте от руки выбранным цветом"),
 )
+
+
+def _slx_tool_icon(kind: str, color: str = "#f2f2f5", size: int = 18) -> QIcon:
+    """Рисует простые векторные иконки для компактной панели SlX."""
+    dpr = 2.0
+    px = int(size * dpr)
+    pixmap = QPixmap(px, px)
+    pixmap.fill(Qt.transparent)
+    pixmap.setDevicePixelRatio(dpr)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    c = QColor(color)
+    pen = QPen(c, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+    if kind == "blur":
+        path = QPainterPath()
+        path.moveTo(9, 2.5)
+        path.cubicTo(6.2, 6.4, 4.4, 8.6, 4.4, 11.2)
+        path.cubicTo(4.4, 13.7, 6.4, 15.6, 9, 15.6)
+        path.cubicTo(11.6, 15.6, 13.6, 13.7, 13.6, 11.2)
+        path.cubicTo(13.6, 8.6, 11.8, 6.4, 9, 2.5)
+        painter.drawPath(path)
+    elif kind == "pixelate":
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(c)
+        for x, y in ((3, 3), (8.3, 3), (3, 8.3), (8.3, 8.3), (5.65, 5.65)):
+            painter.drawRect(QRectF(x, y, 3.0, 3.0))
+    elif kind == "text":
+        painter.setPen(QPen(c, 2.2, Qt.SolidLine, Qt.FlatCap, Qt.RoundJoin))
+        painter.drawLine(QPointF(4.5, 4.5), QPointF(13.5, 4.5))
+        painter.drawLine(QPointF(9, 4.5), QPointF(9, 14))
+    elif kind == "emoji":
+        painter.drawEllipse(QPointF(9, 9), 6.0, 6.0)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(c)
+        painter.drawEllipse(QPointF(7.0, 7.6), 0.9, 0.9)
+        painter.drawEllipse(QPointF(11.0, 7.6), 0.9, 0.9)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(c, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawArc(QRectF(5.8, 7.2, 6.4, 6.0), 200 * 16, 140 * 16)
+    elif kind == "circle":
+        painter.drawEllipse(QPointF(9, 9), 5.8, 5.8)
+    elif kind == "arrow":
+        painter.drawLine(QPointF(4, 14), QPointF(13.4, 4.6))
+        painter.drawLine(QPointF(13.4, 4.6), QPointF(8.4, 4.8))
+        painter.drawLine(QPointF(13.4, 4.6), QPointF(13.2, 9.6))
+    elif kind == "pen":
+        path = QPainterPath()
+        path.moveTo(3.2, 14.8)
+        path.lineTo(4.3, 10.6)
+        path.lineTo(11.2, 3.7)
+        path.lineTo(14.3, 6.8)
+        path.lineTo(7.4, 13.7)
+        path.closeSubpath()
+        painter.drawPath(path)
+        painter.drawLine(QPointF(10.2, 4.7), QPointF(13.3, 7.8))
+    elif kind == "undo":
+        path = QPainterPath()
+        path.moveTo(6.2, 5.2)
+        path.lineTo(2.8, 8.4)
+        path.lineTo(6.4, 11.6)
+        painter.drawPath(path)
+        painter.drawLine(QPointF(3.0, 8.4), QPointF(10.0, 8.4))
+        tail = QPainterPath()
+        tail.moveTo(9.5, 8.4)
+        tail.cubicTo(12.6, 8.4, 14.4, 10.0, 14.6, 13.0)
+        painter.drawPath(tail)
+    elif kind == "close":
+        painter.drawLine(QPointF(4.5, 4.5), QPointF(13.5, 13.5))
+        painter.drawLine(QPointF(13.5, 4.5), QPointF(4.5, 13.5))
+    painter.end()
+    return QIcon(pixmap)
 
 
 def _draw_arrow(painter: QPainter, start: QPointF, end: QPointF, color: QColor, width: float) -> None:
@@ -87,35 +158,54 @@ class SlxCaptureOverlay(QWidget):
         self._text_pos: QPoint | None = None
         self._finished = False
         self._closed_done = False
+        self._cursor_widget = QPointF()
+        self._cursor_inside = False
+        self._full_canvas = False
         self.setGeometry(self._virtual)
         self.setCursor(Qt.CrossCursor)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self._toolbar = self._build_toolbar()
-        self._toolbar.hide()
         self._tool_buttons: dict[str, QPushButton] = getattr(self, "_tool_buttons_map", {})
+        self._toolbar.show()
+        self._position_toolbar()
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
 
     # ---------- встроенная панель ----------
+    @staticmethod
+    def _icon_color() -> str:
+        app = QApplication.instance()
+        if app is not None:
+            color = app.palette().color(QPalette.WindowText)
+            if color.isValid():
+                return color.name()
+        return "#f2f2f5"
+
+    def _icon_button(self, parent: QWidget, kind: str, tooltip: str) -> QPushButton:
+        button = QPushButton(parent)
+        button.setObjectName("Chip")
+        button.setProperty("_qss_dynamic", True)
+        button.setFixedSize(34, 34)
+        button.setIconSize(QSize(18, 18))
+        button.setIcon(_slx_tool_icon(kind, self._icon_color()))
+        button.setStyleSheet("padding: 0px;")
+        button.setCursor(Qt.PointingHandCursor)
+        button.setToolTip(tooltip)
+        return button
+
     def _build_toolbar(self) -> QFrame:
         toolbar = QFrame(self)
         toolbar.setObjectName("QuickSettingsPanel")
         toolbar.setProperty("_qss_dynamic", True)
         layout = QHBoxLayout(toolbar)
-        layout.setContentsMargins(10, 6, 8, 6)
-        layout.setSpacing(6)
-        brand = QLabel("SlX", toolbar)
-        brand.setStyleSheet("font-size: 14px; font-weight: 800; color: #ff3b6b;")
-        layout.addWidget(brand)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(4)
         buttons: dict[str, QPushButton] = {}
         for key, title, tip in TOOLS:
-            button = QPushButton(tr(title), toolbar)
-            button.setObjectName("Chip")
+            button = self._icon_button(toolbar, key, f"{tr(title)}: {tr(tip)}")
             button.setCheckable(True)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setToolTip(tr(tip))
             button.clicked.connect(lambda _=False, k=key: self._on_tool_button(k))
             layout.addWidget(button)
             buttons[key] = button
@@ -123,24 +213,10 @@ class SlxCaptureOverlay(QWidget):
         self._color_button = ColorPickerButton(self._color, toolbar)
         self._color_button.colorChanged.connect(self._on_color_picked)
         layout.addWidget(self._color_button, 0, Qt.AlignVCenter)
-        self._undo_btn = QPushButton(tr("Отменить"), toolbar)
-        self._undo_btn.setObjectName("Ghost")
-        self._undo_btn.setCursor(Qt.PointingHandCursor)
-        self._undo_btn.setToolTip(tr("Отменить (Ctrl+Z)"))
+        self._undo_btn = self._icon_button(toolbar, "undo", tr("Отменить (Ctrl+Z)"))
         self._undo_btn.clicked.connect(self.undo)
         layout.addWidget(self._undo_btn)
-        done_btn = QPushButton(tr("Готово"), toolbar)
-        done_btn.setObjectName("Primary")
-        done_btn.setCursor(Qt.PointingHandCursor)
-        done_btn.setToolTip(tr("Готово (Enter) — скопировать и сохранить"))
-        done_btn.clicked.connect(self.finish)
-        layout.addWidget(done_btn)
-        cancel_btn = QPushButton("×", toolbar)
-        cancel_btn.setObjectName("Ghost")
-        cancel_btn.setCursor(Qt.PointingHandCursor)
-        cancel_btn.setFixedSize(30, 30)
-        cancel_btn.setStyleSheet("font-size: 17px; font-weight: 600;")
-        cancel_btn.setToolTip(tr("Отмена (Esc)"))
+        cancel_btn = self._icon_button(toolbar, "close", tr("Отмена (Esc)"))
         cancel_btn.clicked.connect(self.cancel)
         layout.addWidget(cancel_btn)
         toolbar.adjustSize()
@@ -240,6 +316,143 @@ class SlxCaptureOverlay(QWidget):
         return rect
 
     # ---------- отрисовка ----------
+    def _paint_backdrop(self, painter: QPainter, hole: QRectF | None) -> None:
+        if hole is not None and hole.width() > 0 and hole.height() > 0:
+            dim = QPainterPath()
+            dim.addRect(QRectF(self.rect()))
+            dim.addRect(hole)
+            dim.setFillRule(Qt.OddEvenFill)
+            painter.fillPath(dim, QColor(0, 0, 0, 120))
+            return
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 120))
+
+    def _paint_crosshair(self, painter: QPainter) -> None:
+        if not self._cursor_inside:
+            return
+        pos = self._cursor_widget
+        pen = QPen(QColor(255, 255, 255, 120), 1.0)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(0, pos.y()), QPointF(self.width(), pos.y()))
+        painter.drawLine(QPointF(pos.x(), 0), QPointF(pos.x(), self.height()))
+
+    def _image_coords_text(self, image_point: QPoint) -> str:
+        gx = self._virtual.x() + image_point.x()
+        gy = self._virtual.y() + image_point.y()
+        return tr("X: {x}  Y: {y}").format(x=gx, y=gy)
+
+    def _selection_info_text(self, image_rect: QRect) -> str:
+        gx = self._virtual.x() + image_rect.x()
+        gy = self._virtual.y() + image_rect.y()
+        return (
+            f"{tr('X: {x}  Y: {y}').format(x=gx, y=gy)}"
+            f"   {tr('Ш: {w}  В: {h}').format(w=image_rect.width(), h=image_rect.height())}"
+        )
+
+    def _paint_info_box(self, painter: QPainter, rect_widget: QRectF, image_rect: QRect) -> None:
+        text = self._selection_info_text(image_rect)
+        font = QFont()
+        font.setPixelSize(12)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        text_w = metrics.horizontalAdvance(text) + 14
+        text_h = metrics.height() + 6
+        lx = rect_widget.left()
+        ly = rect_widget.top() - text_h - 6
+        if ly < 4:
+            ly = rect_widget.top() + 6
+        lx = max(4.0, min(float(self.width()) - text_w - 4.0, float(lx)))
+        ly = max(4.0, min(float(self.height()) - text_h - 4.0, float(ly)))
+        box = QRectF(lx, ly, text_w, text_h)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(18, 18, 22, 200))
+        painter.drawRoundedRect(box, 4, 4)
+        painter.setPen(QColor(235, 235, 240))
+        painter.drawText(box, int(Qt.AlignCenter), text)
+
+    def _paint_magnifier(self, painter: QPainter) -> None:
+        if not self._cursor_inside:
+            return
+        image_point = self._widget_to_image(self._cursor_widget)
+        px, py = image_point.x(), image_point.y()
+        cell = 8
+        radius_cells = 6
+        grid = radius_cells * 2 + 1
+        inner_size = grid * cell
+        pad = 16
+        total = inner_size + pad * 2
+        center_x = int(self._cursor_widget.x())
+        center_y = int(self._cursor_widget.y()) + 90
+        if center_x - total // 2 < 8:
+            center_x = 8 + total // 2
+        if center_x + total // 2 > self.width() - 8:
+            center_x = self.width() - 8 - total // 2
+        if center_y + total // 2 > self.height() - 8:
+            center_y = int(self._cursor_widget.y()) - 90
+        center_y = max(8 + total // 2, min(self.height() - 8 - total // 2, center_y))
+        cx, cy = float(center_x), float(center_y)
+        outer_r = total / 2.0
+        inner_r = inner_size / 2.0
+        src_x = px - radius_cells
+        src_y = py - radius_cells
+
+        painter.save()
+        clip = QPainterPath()
+        clip.addEllipse(QPointF(cx, cy), inner_r, inner_r)
+        painter.setClipPath(clip)
+        painter.setPen(Qt.NoPen)
+        painter.fillRect(QRectF(cx - outer_r, cy - outer_r, total, total), QColor(0, 0, 0, 210))
+        for row in range(grid):
+            for col in range(grid):
+                sx = src_x + col
+                sy = src_y + row
+                if 0 <= sx < self._image.width() and 0 <= sy < self._image.height():
+                    color = self._image.pixelColor(sx, sy)
+                else:
+                    color = QColor(20, 20, 24)
+                left = cx - inner_r + col * cell
+                top = cy - inner_r + row * cell
+                painter.fillRect(QRectF(left, top, cell, cell), color)
+        grid_pen = QPen(QColor(0, 0, 0, 70), 1.0)
+        painter.setPen(grid_pen)
+        for i in range(grid + 1):
+            offset = -inner_r + i * cell
+            painter.drawLine(QPointF(cx + offset, cy - inner_r), QPointF(cx + offset, cy + inner_r))
+            painter.drawLine(QPointF(cx - inner_r, cy + offset), QPointF(cx + inner_r, cy + offset))
+        cross_pen = QPen(QColor(235, 235, 240, 220), 1.0)
+        painter.setPen(cross_pen)
+        painter.drawLine(QPointF(cx - inner_r, cy), QPointF(cx + inner_r, cy))
+        painter.drawLine(QPointF(cx, cy - inner_r), QPointF(cx, cy + inner_r))
+        center_pen = QPen(QColor(255, 255, 255, 235), 1.4)
+        painter.setPen(center_pen)
+        painter.setBrush(QColor(0, 0, 0, 160))
+        half = cell / 2.0 + 1.0
+        painter.drawRect(QRectF(cx - half, cy - half, half * 2, half * 2))
+        painter.restore()
+
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, 235), 1.4))
+        painter.drawEllipse(QPointF(cx, cy), outer_r, outer_r)
+        painter.setPen(QPen(QColor(0, 0, 0, 200), 3.2))
+        painter.drawEllipse(QPointF(cx, cy), outer_r + 2.0, outer_r + 2.0)
+        painter.setPen(QPen(QColor(255, 255, 255, 235), 1.4))
+        painter.drawEllipse(QPointF(cx, cy), outer_r + 2.0, outer_r + 2.0)
+
+        coords = self._image_coords_text(image_point)
+        font = QFont()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        text_w = metrics.horizontalAdvance(coords) + 12
+        text_h = metrics.height() + 4
+        ty = min(self.height() - text_h - 4, center_y + total // 2 + 6)
+        tx = max(4, min(self.width() - text_w - 4, center_x - text_w // 2))
+        box = QRectF(tx, ty, text_w, text_h)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(18, 18, 22, 200))
+        painter.drawRoundedRect(box, 4, 4)
+        painter.setPen(QColor(235, 235, 240))
+        painter.drawText(box, int(Qt.AlignCenter), coords)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -253,19 +466,14 @@ class SlxCaptureOverlay(QWidget):
 
         if has_selection:
             sel_w = self._selection_widget_rect()
-            painter.fillRect(self.rect(), QColor(0, 0, 0, 0))
-            # затемняем всё, кроме выделения
-            dim = QPainterPath()
-            dim.addRect(QRectF(self.rect()))
-            dim.addRect(sel_w)
-            dim.setFillRule(Qt.OddEvenFill)
-            painter.fillPath(dim, QColor(0, 0, 0, 120))
+            self._paint_backdrop(painter, sel_w)
             painter.drawImage(sel_w, self._result)
-            self._paint_border(painter, sel_w)
+            if not self._full_canvas:
+                self._paint_border(painter, sel_w)
             self._paint_preview(painter)
         elif dragging_select:
-            painter.fillRect(self.rect(), QColor(0, 0, 0, 120))
             clipped = current_rect.intersected(QRectF(self.rect()))
+            self._paint_backdrop(painter, clipped if clipped.width() > 1 and clipped.height() > 1 else None)
             if clipped.width() > 1 and clipped.height() > 1:
                 source = QRectF(
                     clipped.left() * self._scale_x(),
@@ -275,59 +483,22 @@ class SlxCaptureOverlay(QWidget):
                 )
                 painter.drawImage(clipped, self._image, source)
                 self._paint_border(painter, clipped)
-                self._paint_size_label(painter, clipped, self._widget_rect_to_image(clipped).size())
+                self._paint_info_box(painter, clipped, self._widget_rect_to_image(clipped))
         else:
-            painter.fillRect(self.rect(), QColor(0, 0, 0, 120))
-            pos = self.mapFromGlobal(self.cursor().pos())
-            pen = QPen(QColor(255, 255, 255, 110), 1.0)
-            painter.setPen(pen)
-            painter.drawLine(0, pos.y(), self.width(), pos.y())
-            painter.drawLine(pos.x(), 0, pos.x(), self.height())
+            self._paint_backdrop(painter, None)
+            self._paint_crosshair(painter)
+        if not has_selection:
+            self._paint_magnifier(painter)
         self._paint_hint(painter, has_selection)
         painter.end()
 
     def _paint_border(self, painter: QPainter, rect: QRectF) -> None:
-        painter.setPen(QPen(QColor(0, 0, 0, 140), 4.0))
         painter.setBrush(Qt.NoBrush)
+        pen = QPen(QColor(255, 255, 255, 230), 1.0, Qt.CustomDashLine)
+        pen.setDashPattern([5.0, 4.0])
+        pen.setCosmetic(True)
+        painter.setPen(pen)
         painter.drawRect(rect)
-        painter.setPen(QPen(QColor(self._color), 2.0))
-        painter.drawRect(rect)
-        handle = 6.0
-        painter.setPen(QPen(QColor(255, 255, 255), 1.0))
-        painter.setBrush(QColor(self._color))
-        for point in (
-            rect.topLeft(),
-            QPointF(rect.right(), rect.top()),
-            QPointF(rect.left(), rect.bottom()),
-            rect.bottomRight(),
-            QPointF(rect.center().x(), rect.top()),
-            QPointF(rect.center().x(), rect.bottom()),
-            QPointF(rect.left(), rect.center().y()),
-            QPointF(rect.right(), rect.center().y()),
-        ):
-            painter.drawRect(QRectF(point.x() - handle / 2, point.y() - handle / 2, handle, handle))
-
-    def _paint_size_label(self, painter: QPainter, rect: QRectF, size: Any) -> None:
-        label = f"{size.width()} × {size.height()}"
-        font = QFont()
-        font.setPixelSize(13)
-        font.setBold(True)
-        painter.setFont(font)
-        metrics = painter.fontMetrics()
-        text_w = metrics.horizontalAdvance(label) + 16
-        text_h = metrics.height() + 8
-        lx = rect.left()
-        ly = rect.top() - text_h - 6
-        if ly < 4:
-            ly = rect.top() + 6
-        if lx + text_w > self.width():
-            lx = self.width() - text_w - 4
-        box = QRectF(lx, ly, text_w, text_h)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(20, 20, 24, 225))
-        painter.drawRoundedRect(box, 6, 6)
-        painter.setPen(QColor("#ffffff"))
-        painter.drawText(box, int(Qt.AlignCenter), label)
 
     def _paint_hint(self, painter: QPainter, has_selection: bool) -> None:
         if self._text_edit is not None:
@@ -398,9 +569,12 @@ class SlxCaptureOverlay(QWidget):
     def _sync_toolbar(self) -> None:
         for key, button in self._tool_buttons.items():
             button.blockSignals(True)
-            if key == "emoji":
-                button.setText(f"{tr('Смайлик')} {EMOJIS[self._emoji_index]}")
             button.setChecked(key == self._tool)
+            if key == "emoji":
+                button.setToolTip(
+                    f"{tr('Смайлик')}: {EMOJIS[self._emoji_index]} - "
+                    f"{tr('Нажмите на снимок, чтобы поставить смайлик')}"
+                )
             button.blockSignals(False)
         if self._tool not in ("blur", "pixelate", "circle", "arrow", "pen"):
             self._drag_kind = None
@@ -413,14 +587,19 @@ class SlxCaptureOverlay(QWidget):
         self._toolbar.adjustSize()
         tb_w = self._toolbar.width()
         tb_h = self._toolbar.height()
-        wrect = self._selection_widget_rect()
-        x = int(wrect.center().x() - tb_w / 2)
-        y = int(wrect.bottom() + 10)
-        if y + tb_h > self.height() - 8:
-            y = int(wrect.top() - tb_h - 10)
-        if y < 8:
-            y = 8
-        x = max(8, min(self.width() - tb_w - 8, x))
+        if self._selection.isNull() or self._full_canvas:
+            x = int((self.width() - tb_w) / 2)
+            y = int(self.height() - tb_h - 16)
+        else:
+            wrect = self._selection_widget_rect()
+            x = int(wrect.center().x() - tb_w / 2)
+            y = int(wrect.bottom() + 10)
+            if y + tb_h > self.height() - 8:
+                y = int(wrect.top() - tb_h - 10)
+            if y < 8:
+                y = 8
+        x = max(8, min(max(8, self.width() - tb_w - 8), x))
+        y = max(8, min(max(8, self.height() - tb_h - 8), y))
         self._toolbar.move(x, y)
         self._toolbar.raise_()
 
@@ -440,11 +619,14 @@ class SlxCaptureOverlay(QWidget):
         valid = {key for key, _, _ in TOOLS}
         if tool not in valid and tool != "none":
             tool = "none"
+        if tool != "none" and self._selection.isNull():
+            self._selection = self._image.rect()
+            self._result = self._image.copy().convertToFormat(QImage.Format_ARGB32)
+            self._undo.clear()
+            self._full_canvas = True
         self._tool = tool
         self._pen_points = []
         self._drag_kind = None
-        if self._selection.isNull():
-            self._tool = "none"
         self._sync_toolbar()
         if self._tool == "text":
             self.setCursor(Qt.IBeamCursor)
@@ -668,6 +850,7 @@ class SlxCaptureOverlay(QWidget):
         self._tool = "none"
         self._drag_kind = None
         self._pen_points = []
+        self._full_canvas = False
         self._toolbar.show()
         self._sync_toolbar()
         self._position_toolbar()
@@ -680,12 +863,16 @@ class SlxCaptureOverlay(QWidget):
         self._tool = "none"
         self._drag_kind = None
         self._pen_points = []
-        self._toolbar.hide()
+        self._full_canvas = False
+        self._toolbar.show()
         self._sync_toolbar()
+        self._position_toolbar()
 
     def select_full(self) -> None:
         self._set_selection(self._image.rect())
+        self._full_canvas = True
         self._position_toolbar()
+        self.update()
 
     # ---------- события ----------
     def showEvent(self, event) -> None:  # noqa: N802
@@ -693,14 +880,26 @@ class SlxCaptureOverlay(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
+        local = self.mapFromGlobal(QCursor.pos())
+        self._cursor_widget = QPointF(local)
+        self._cursor_inside = self.rect().contains(local)
+        self._toolbar.show()
+        self._position_toolbar()
         self.raise_()
         self.activateWindow()
         self.setFocus(Qt.ActiveWindowFocusReason)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._cursor_inside = False
+        self.update()
+        super().leaveEvent(event)
 
     def _filter_installed(self) -> bool:
         return True
 
     def show_overlay(self) -> None:
+        self._toolbar.show()
+        self._position_toolbar()
         self.show()
         self.raise_()
         self.activateWindow()
@@ -803,6 +1002,11 @@ class SlxCaptureOverlay(QWidget):
             super().mousePressEvent(event)
             return
         pos = event.position()
+        self._cursor_widget = pos
+        self._cursor_inside = True
+        tool = self._tool
+        if self._selection.isNull() and tool in ("text", "emoji", "blur", "pixelate", "circle", "arrow", "pen"):
+            self.set_tool(tool)
         if self._selection.isNull():
             self._drag_kind = "select"
             self._drag_start_widget = pos
@@ -811,7 +1015,7 @@ class SlxCaptureOverlay(QWidget):
             event.accept()
             return
         wrect = self._selection_widget_rect()
-        if not wrect.contains(pos):
+        if not wrect.contains(pos) and not self._full_canvas:
             self._drag_kind = "select"
             self._drag_start_widget = pos
             self._drag_current_widget = pos
@@ -819,7 +1023,6 @@ class SlxCaptureOverlay(QWidget):
             self.update()
             event.accept()
             return
-        tool = self._tool
         if tool == "none":
             self._drag_kind = "select"
             self._drag_start_widget = pos
@@ -843,15 +1046,15 @@ class SlxCaptureOverlay(QWidget):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position()
+        self._cursor_widget = pos
+        self._cursor_inside = self.rect().contains(pos.toPoint())
         if self._drag_kind is not None:
             previous = self._drag_current_widget
             self._drag_current_widget = pos
             if self._drag_kind == "tool" and self._tool == "pen":
                 self._pen_points.append(pos)
                 self._draw_pen_step(previous, pos)
-            self.update()
-        elif self._selection.isNull():
-            self.update()
+        self.update()
         event.accept()
 
     def _finish_drag(self, global_pos: QPointF) -> None:
@@ -864,9 +1067,13 @@ class SlxCaptureOverlay(QWidget):
             wrect = QRectF(self._drag_start_widget, local).normalized().intersected(QRectF(self.rect()))
             self._drag_kind = None
             if wrect.width() >= 4 and wrect.height() >= 4:
-                self._set_selection(self._widget_rect_to_image(wrect))
-            else:
-                self.update()
+                image_rect = self._widget_rect_to_image(wrect)
+                if image_rect.width() >= 2 and image_rect.height() >= 2:
+                    self._set_selection(image_rect)
+                    if not self._finished:
+                        self.finish()
+                    return
+            self.update()
             return
         if kind == "tool":
             tool = self._tool

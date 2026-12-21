@@ -168,13 +168,21 @@ def main() -> int:
 
     instance = SingleInstance(qt_app)
     desired_message = "autostart" if start_minimized else "show"
-    if instance.notify_existing(desired_message):
+    if not instance.acquire():
+        for _attempt in range(8):
+            if instance.notify_existing(desired_message, timeout_ms=500):
+                break
+            time.sleep(0.12)
+        log.info("Slotar уже запущен - передали сигнал «%s» первому экземпляру", desired_message)
+        return 0
+    # Старая сборка могла работать без мьютекса: не создаём второй экземпляр поверх неё.
+    if instance.notify_existing("ping", timeout_ms=250):
+        instance.notify_existing(desired_message)
+        instance.release()
         log.info("Slotar уже запущен - передали сигнал «%s» первому экземпляру", desired_message)
         return 0
     if not instance.listen():
-        log.warning("Не удалось занять локальный сокет; пробуем ещё раз передать сигнал существующему окну")
-        instance.notify_existing(desired_message)
-        return 0
+        log.warning("Не удалось занять локальный сокет; продолжаем работу под защитой мьютекса")
 
     from core import logger as loglib
 
@@ -188,6 +196,7 @@ def main() -> int:
     )
     window = MainWindow(config, instance=instance, start_minimized=start_minimized)
     instance.message_received.connect(window.handle_instance_message)
+    qt_app.aboutToQuit.connect(instance.release)
     qt_app.aboutToQuit.connect(window._save_geometry)
     qt_app.aboutToQuit.connect(window.soundpad_page.shutdown)
     qt_app.aboutToQuit.connect(window.slx_page.shutdown)
@@ -215,7 +224,14 @@ def main() -> int:
     _heartbeat_timer.start()
     loglib.enable_faulthandler(timeout=10.0)
     loglib.heartbeat("работа")
-    loglib.start_watchdog(stall_timeout=6.0, check_every=1.0, window_title=APP_NAME)
+
+    def _window_hwnd() -> int:
+        try:
+            return int(window.winId())
+        except Exception:
+            return 0
+
+    loglib.start_watchdog(stall_timeout=6.0, check_every=1.0, window_title=APP_NAME, window_getter=_window_hwnd)
 
     if smoke_target:
         from PySide6.QtCore import QTimer

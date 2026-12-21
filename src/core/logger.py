@@ -264,11 +264,39 @@ def ui_responsive(timeout: float = 2.0) -> bool:
         return True
 
 
+def _window_responsive(hwnd: int, probe_fallback: Any = None) -> bool:
+    """Проверяет окно Windows через SendMessageTimeoutW: поток не блокируется, если hwnd недоступен."""
+    if os.name == "nt" and hwnd:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            send = user32.SendMessageTimeoutW
+            send.argtypes = [
+                wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
+            ]
+            send.restype = ctypes.c_size_t
+            result = ctypes.c_size_t(0)
+            ok = send(wintypes.HWND(hwnd), 0, 0, 0, 0x0002, 1000, ctypes.byref(result))
+            if ok:
+                return True
+            err = ctypes.get_last_error()
+            return err == 1400  # ERROR_INVALID_WINDOW_HANDLE — окно уже закрыто
+        except Exception:
+            pass
+    if probe_fallback is not None:
+        return bool(probe_fallback())
+    return True
+
+
 def start_watchdog(
     parent_getter: Any = None,
     stall_timeout: float = 6.0,
     check_every: float = 1.0,
     window_title: str = "",
+    window_getter: Any = None,
 ) -> None:
     """Запускает фоновый watchdog: замечает зависание UI и пишет отчёт, не блокируя главный поток."""
     if _WATCHDOG.get("thread") is not None and _WATCHDOG["thread"].is_alive():
@@ -290,9 +318,15 @@ def start_watchdog(
                 stage = str(_LAST_BEAT.get("stage") or "")
                 beat_age = now - float(_LAST_BEAT.get("ts") or now)
                 activity = get_activity()
-                busy = stage in ("ui-выполняется", "загрузка-библиотеки") or bool(activity.get("operation"))
-                if busy or beat_age > stall_timeout:
-                    responsive = ui_responsive(timeout=min(1.0, stall_timeout / 3))
+                busy = bool(activity.get("operation"))
+                if beat_age > stall_timeout or busy:
+                    hwnd = 0
+                    if window_getter is not None:
+                        try:
+                            hwnd = int(window_getter() or 0)
+                        except Exception:
+                            hwnd = 0
+                    responsive = _window_responsive(hwnd)
                     if not responsive:
                         if unresponsive_since is None:
                             unresponsive_since = now

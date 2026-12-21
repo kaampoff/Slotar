@@ -28,21 +28,15 @@ from core.logger import get_logger
 from core.soundpad import AUDIO_EXTENSIONS, adjacent_sound_id, make_sound, normalize_sounds
 from core.themes import resolve_colors
 from core.vbcable import ensure_vbcable
-from audio.soundpad_mixer import (
+from audio.gain_levels import (
     GAIN_DB_PRESETS,
     db_to_gain,
     format_db,
     nearest_db_preset,
     percent_to_db,
 )
-from audio.soundpad_service import SoundpadAudioService
 from ui.hotkey_capture import HotkeyCaptureButton
 from ui.soundpad_settings import CONTROL_HOTKEY_ACTIONS
-
-try:
-    from audio.audio_devices import AudioDeviceInfo
-except Exception:  # pragma: no cover
-    AudioDeviceInfo = Any  # type: ignore[assignment]
 
 
 def _minimal_icon(kind: str, color: str = "#FFFFFF", size: int = 18) -> QIcon:
@@ -279,12 +273,7 @@ class SoundpadPage(QWidget):
         self._theme: dict[str, Any] = {}
         self._colors: dict[str, str] = resolve_colors({})
         self._audio: Any = audio_service
-        if self._audio is None:
-            try:
-                self._audio = SoundpadAudioService(logger=self.logger)
-            except Exception as exc:
-                self._audio = None
-                self._audio_error = str(exc)
+        self._owns_audio = audio_service is None
         self._hotkey_triggered.connect(self.play_sound)
         self._control_hotkey_triggered.connect(self._on_control_hotkey)
         self._driver_check_finished.connect(self._on_driver_check_finished)
@@ -595,12 +584,50 @@ class SoundpadPage(QWidget):
         self._media_timer = QTimer(self)
         self._media_timer.setInterval(100)
         self._media_timer.timeout.connect(self._update_media_progress)
-        self._media_timer.start()
 
         self._load_preferences()
         self.reload_from_config()
+        if self._audio is not None:
+            self.refresh_devices()
+            self._refresh_driver_status()
+        else:
+            self._mic_device_combo.addItem("Саундпад загрузится при открытии")
+            self._headphone_device_combo.addItem("Саундпад загрузится при открытии")
+            self._driver_status_label.setText("Саундпад загрузится при открытии раздела")
+
+    def _ensure_audio(self) -> Any:
+        if self._audio is None and self._owns_audio:
+            try:
+                from audio.soundpad_service import SoundpadAudioService
+
+                self._audio = SoundpadAudioService(logger=self.logger)
+                self._audio_error = ""
+            except Exception as exc:
+                self._audio = None
+                self._audio_error = str(exc)
+        return self._audio
+
+    def _init_audio_on_open(self) -> None:
+        if self._shutdown_done:
+            return
+        self._ensure_audio()
+        if self._audio is None:
+            self._driver_status_label.setText(f"Ошибка аудиодвижка: {getattr(self, '_audio_error', 'недоступен')}")
+            return
+        self._load_preferences()
+        settings = self.config.settings()
+        self._sounds = normalize_sounds(settings.get("soundpad"))
+        try:
+            self._audio.sync_sounds(self._sounds)
+        except Exception:
+            pass
         self.refresh_devices()
         self._refresh_driver_status()
+        if not self._driver_checked:
+            self._check_driver_and_install()
+
+    def ensure_audio_ready(self) -> None:
+        self._init_audio_on_open()
 
     def _log(self, level: str, message: str, *args: Any) -> None:
         try:
@@ -674,7 +701,8 @@ class SoundpadPage(QWidget):
         self._rebuild_cards()
         self._apply_hotkeys()
         self._apply_control_hotkeys()
-        self._select_saved_devices()
+        if self._audio is not None:
+            self._select_saved_devices()
 
     def _save(self) -> None:
         self.config.update_settings(soundpad=[dict(s) for s in self._sounds])
@@ -911,6 +939,7 @@ class SoundpadPage(QWidget):
             self.notify.emit("Не удалось назначить клавиши: " + "; ".join(errors[:3]), "warning")
 
     def _on_control_hotkey(self, action: str) -> None:
+        self._ensure_audio()
         if action == "play":
             target_id = self._current_id
             if not target_id or not any(str(s.get("id") or "") == target_id for s in self._sounds):
@@ -954,6 +983,8 @@ class SoundpadPage(QWidget):
         return self._selected_device(self._hp_devices, self._headphone_device_combo)
 
     def refresh_devices(self) -> None:
+        if self._audio is None:
+            self._ensure_audio()
         if self._audio is None:
             self._mic_device_combo.clear()
             self._mic_device_combo.addItem("Аудиодвижок недоступен")
@@ -1432,6 +1463,8 @@ class SoundpadPage(QWidget):
             self._set_microphone_enabled(False)
 
     def _set_microphone_enabled(self, enabled: bool) -> None:
+        if enabled:
+            self._ensure_audio()
         if self._audio is None:
             if enabled:
                 self._set_switch_checked(False)
@@ -1475,7 +1508,7 @@ class SoundpadPage(QWidget):
         if not path.is_file():
             self.notify.emit(f"Файл звука не найден: {path.name}", "warning")
             return
-        if self._audio is None:
+        if self._ensure_audio() is None:
             self.notify.emit("Аудиодвижок саундпада недоступен", "error")
             return
         try:
@@ -1504,12 +1537,21 @@ class SoundpadPage(QWidget):
         self._update_media_progress()
 
     def _check_driver_on_open(self) -> None:
-        if not self._driver_checked:
+        if self._audio is not None and not self._driver_checked:
             self._check_driver_and_install()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        QTimer.singleShot(0, self._check_driver_on_open)
+        self._init_audio_on_open()
+        if not self._media_timer.isActive():
+            self._media_timer.start()
+        self._update_media_bar()
+        self._update_media_progress()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        if hasattr(self, "_media_timer"):
+            self._media_timer.stop()
+        super().hideEvent(event)
 
     def shutdown(self) -> None:
         if self._shutdown_done:

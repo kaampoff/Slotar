@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from audio.soundpad_mixer import GAIN_DB_PRESETS, format_db, nearest_db_preset
+from audio.gain_levels import GAIN_DB_PRESETS, format_db, nearest_db_preset
 from ui.hotkey_capture import HotkeyCaptureButton
 from ui.widgets import enable_dark_titlebar, fade_in_window
 

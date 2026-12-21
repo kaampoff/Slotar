@@ -167,7 +167,6 @@ class AutoclickerPage(QWidget):
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(200)
         self._refresh_timer.timeout.connect(self._refresh_status)
-        self._refresh_timer.start()
         self.hotkey_triggered.connect(self._toggle_clicking)
         self.sandbox_clicked.connect(self._on_sandbox_click)
 
@@ -581,6 +580,16 @@ class AutoclickerPage(QWidget):
         self._load_settings()
         self.apply_hotkey()
         self._refresh_status()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._refresh_status()
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._refresh_timer.stop()
+        super().hideEvent(event)
 
     def shutdown(self) -> None:
         self._capture_timer.stop()

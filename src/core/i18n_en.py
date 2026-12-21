@@ -1100,5 +1100,7 @@ TRANSLATIONS.update(
     {
         "Сначала закройте открытое окно, затем повторите снимок": "Close the open dialog first, then try the screenshot again",
         "Отмена": "Cancel",
+        "X: {x}  Y: {y}": "X: {x}  Y: {y}",
+        "Ш: {w}  В: {h}": "W: {w}  H: {h}",
     }
 )

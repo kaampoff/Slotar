@@ -835,5 +835,28 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertIn("Новая функция", notes)
 
 
+class SingleInstanceTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Именованный мьютекс Windows")
+    def test_second_instance_is_rejected_until_first_releases(self):
+        import uuid
+
+        from core.single_instance import SingleInstance
+
+        mutex = "Local\\Slotar.Test." + uuid.uuid4().hex
+        server = "Slotar.Test." + uuid.uuid4().hex
+        with mock.patch.dict(os.environ, {"SLOTAR_MUTEX_NAME": mutex, "SLOTAR_SERVER_NAME": server}):
+            first = SingleInstance()
+            second = SingleInstance()
+            self.assertTrue(first.acquire())
+            try:
+                self.assertFalse(second.acquire())
+                self.assertTrue(first.is_primary)
+                self.assertFalse(second.is_primary)
+            finally:
+                first.release()
+            self.assertTrue(second.acquire())
+            second.release()
+
+
 if __name__ == "__main__":
     unittest.main()

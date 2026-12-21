@@ -114,8 +114,43 @@ class SlxUiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_capture_overlay_selects_edits_with_pen_and_finishes(self):
-        from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize
+    def test_toolbar_icons_only_and_region_finishes_immediately(self):
+        from PySide6.QtCore import QPoint, QPointF, QRect, QSize
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QPushButton
+
+        from ui.slx_region import SlxCaptureOverlay
+
+        image = QImage(300, 200, QImage.Format_ARGB32)
+        image.fill(QColor(30, 40, 60))
+        overlay = SlxCaptureOverlay(image, QRect(0, 0, 300, 200), initial_color="#00ff00")
+        self.addCleanup(overlay.cancel)
+        self.assertFalse(overlay._toolbar.isHidden())
+        texts = [button.text() for button in overlay._toolbar.findChildren(QPushButton)]
+        self.assertTrue(all(text == "" for text in texts), texts)
+        self.assertNotIn("Готово", texts)
+        for key, button in overlay._tool_buttons.items():
+            self.assertFalse(button.icon().isNull(), key)
+            self.assertTrue(button.toolTip(), key)
+        self.assertFalse(overlay._undo_btn.icon().isNull())
+        finished = []
+        overlay.finished.connect(finished.append)
+        overlay._drag_kind = "select"
+        overlay._drag_start_widget = QPointF(10, 20)
+        overlay._finish_drag(QPointF(overlay.mapToGlobal(QPoint(110, 100))))
+        self.assertEqual(overlay._selection, QRect(10, 20, 100, 80))
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0].size(), QSize(100, 80))
+        self.assertTrue(overlay._toolbar.isHidden())
+        overlay2 = SlxCaptureOverlay(image, QRect(0, 0, 300, 200))
+        self.addCleanup(overlay2.cancel)
+        cancelled = []
+        overlay2.cancelled.connect(lambda: cancelled.append(True))
+        overlay2.cancel()
+        self.assertEqual(cancelled, [True])
+
+    def test_tools_draw_without_selection_on_full_canvas(self):
+        from PySide6.QtCore import QPointF, QRect, QRectF, QSize
         from PySide6.QtGui import QColor, QImage
 
         from ui.slx_region import SlxCaptureOverlay
@@ -124,15 +159,11 @@ class SlxUiTests(unittest.TestCase):
         image.fill(QColor(30, 40, 60))
         overlay = SlxCaptureOverlay(image, QRect(0, 0, 300, 200), initial_color="#00ff00")
         self.addCleanup(overlay.cancel)
-        self.assertTrue(overlay._toolbar.isHidden())
-        overlay._drag_kind = "select"
-        overlay._drag_start_widget = QPointF(10, 20)
-        overlay._finish_drag(QPointF(overlay.mapToGlobal(QPoint(110, 100))))
-        self.assertEqual(overlay._selection, QRect(10, 20, 100, 80))
-        self.assertEqual((overlay._result.width(), overlay._result.height()), (100, 80))
-        self.assertFalse(overlay._toolbar.isHidden())
         overlay.set_tool("pen")
         self.assertEqual(overlay.current_tool, "pen")
+        self.assertEqual(overlay._selection, image.rect())
+        self.assertTrue(overlay._full_canvas)
+        self.assertEqual((overlay._result.width(), overlay._result.height()), (300, 200))
         before = overlay._result.copy()
         overlay._apply_pen([QPointF(20, 30), QPointF(60, 30), QPointF(80, 50)])
         self.assertNotEqual(overlay._result, before)
@@ -147,13 +178,47 @@ class SlxUiTests(unittest.TestCase):
         overlay.finished.connect(finished.append)
         overlay.finish()
         self.assertEqual(len(finished), 1)
-        self.assertEqual(finished[0].size(), QSize(100, 80))
-        overlay2 = SlxCaptureOverlay(image, QRect(0, 0, 300, 200))
-        self.addCleanup(overlay2.cancel)
-        cancelled = []
-        overlay2.cancelled.connect(lambda: cancelled.append(True))
-        overlay2.cancel()
-        self.assertEqual(cancelled, [True])
+        self.assertEqual(finished[0].size(), QSize(300, 200))
+
+    def test_selection_overlay_has_thin_border_info_box_and_magnifier(self):
+        from PySide6.QtGui import QColor, QImage, QPainter
+        from PySide6.QtCore import QPoint, QPointF, QRect, Qt
+        from PySide6.QtWidgets import QApplication
+
+        from ui.slx_region import SlxCaptureOverlay
+
+        app = QApplication.instance() or QApplication([])
+        image = QImage(800, 600, QImage.Format_ARGB32)
+        image.fill(QColor(30, 90, 170))
+        painter = QPainter(image)
+        painter.fillRect(220, 120, 160, 120, QColor(230, 60, 60))
+        painter.end()
+        overlay = SlxCaptureOverlay(image, QRect(11, 22, 800, 600))
+        self.addCleanup(overlay.cancel)
+        overlay.setGeometry(QRect(0, 0, 800, 600))
+        overlay._cursor_widget = QPointF(300, 200)
+        overlay._cursor_inside = True
+        self.assertEqual(overlay._image_coords_text(QPoint(300, 200)), "X: 311  Y: 222")
+        self.assertEqual(
+            overlay._selection_info_text(QRect(10, 20, 100, 80)),
+            "X: 21  Y: 42   Ш: 100  В: 80",
+        )
+        overlay._drag_kind = "select"
+        overlay._drag_start_widget = QPointF(40, 40)
+        overlay._drag_current_widget = QPointF(440, 340)
+        pix = overlay.grab().toImage()
+        self.assertGreater(pix.pixelColor(260, 160).red(), 200)
+        self.assertLess(pix.pixelColor(10, 10).blue(), 150)
+        bright_rows = [
+            y
+            for y in range(35, 46)
+            if pix.pixelColor(240, y).lightness() > 210
+        ]
+        self.assertLessEqual(len(bright_rows), 2)
+        overlay._cursor_inside = False
+        without_loupe = overlay.grab().toImage()
+        self.assertNotEqual(pix.pixelColor(300, 290), without_loupe.pixelColor(300, 290))
+        app.processEvents()
 
     def test_pen_draws_with_mouse_and_escape_cancels(self):
         from PySide6.QtCore import QPoint, QPointF, QRect, Qt
@@ -168,11 +233,10 @@ class SlxUiTests(unittest.TestCase):
         self.addCleanup(overlay.cancel)
         overlay.show()
         QApplication.processEvents()
-        overlay._drag_kind = "select"
-        overlay._drag_start_widget = QPointF(20, 20)
-        overlay._finish_drag(QPointF(overlay.mapToGlobal(QPoint(320, 220))))
         overlay._tool_buttons["pen"].click()
         QApplication.processEvents()
+        self.assertEqual(overlay.current_tool, "pen")
+        self.assertFalse(overlay._finished)
         QTest.mousePress(overlay, Qt.LeftButton, pos=QPoint(60, 60))
         for x in range(70, 180, 10):
             QTest.mouseMove(overlay, QPoint(x, 60 + (x % 3) * 5))
@@ -382,14 +446,12 @@ class SlxUiTests(unittest.TestCase):
             page.open_capture_bar()
             overlay = page._overlay
             self.assertIsInstance(overlay, SlxCaptureOverlay)
-            self.assertTrue(overlay._toolbar.isHidden())
-            overlay._drag_kind = "select"
-            overlay._drag_start_widget = QPointF(10, 10)
-            overlay._finish_drag(QPointF(overlay.mapToGlobal(QPoint(120, 90))))
             self.assertFalse(overlay._toolbar.isHidden())
-            texts = [button.text() for button in overlay._tool_buttons.values()]
-            for expected in ("Размытие", "Пиксели", "Текст", "Смайлик", "Круг", "Стрелка", "Ручка"):
-                self.assertTrue(any(text.startswith(expected) for text in texts), (expected, texts))
+            from PySide6.QtWidgets import QPushButton as _QPushButton
+
+            texts = [button.text() for button in overlay._toolbar.findChildren(_QPushButton)]
+            self.assertTrue(all(text == "" for text in texts), texts)
+            self.assertFalse(any(button.icon().isNull() for button in overlay._tool_buttons.values()))
             overlay._tool_buttons["pen"].click()
             self.assertEqual(overlay.current_tool, "pen")
             page.set_draw_color("#00bcd4")
