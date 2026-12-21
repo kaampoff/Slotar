@@ -5,7 +5,16 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ui.pages.main_menu_page import SectionCard
 from ui.widgets import fade_in_overlay
@@ -52,11 +61,19 @@ class SectionPickerOverlay(QWidget):
         header.addWidget(close_btn)
         layout.addLayout(header)
 
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
+        self._scroll = QScrollArea(self._panel)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        host = QWidget()
+        host.setObjectName("Transparent")
+        grid = QGridLayout(host)
+        grid.setContentsMargins(0, 0, 6, 4)
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(16)
-        layout.addLayout(grid)
+        self._scroll.setWidget(host)
+        layout.addWidget(self._scroll)
 
         defs = [
             ("applications", "Приложения", "apps", "accent"),
@@ -70,7 +87,7 @@ class SectionPickerOverlay(QWidget):
             ("settings", "Настройки", "settings", "muted"),
         ]
         for index, (key, card_title, icon_name, accent_key) in enumerate(defs):
-            card = SectionCard(key, card_title, icon_name, accent_key, self._panel)
+            card = SectionCard(key, card_title, icon_name, accent_key, host)
             card.setMinimumSize(190, 190)
             card.clicked.connect(self._choose)
             grid.addWidget(card, index // 3, index % 3)
@@ -97,11 +114,17 @@ class SectionPickerOverlay(QWidget):
         fade_in_overlay(self)
 
     def _center_panel(self) -> None:
-        self._panel.adjustSize()
         width = self.width()
         height = self.height()
+        max_panel_height = max(220, height - 24)
+        self._panel.setFixedWidth(min(800, max(320, width - 40)))
+        content = self._scroll.widget()
+        max_scroll_height = max(160, max_panel_height - 110)
+        if content is not None:
+            self._scroll.setFixedHeight(min(content.sizeHint().height(), max_scroll_height))
+        self._panel.adjustSize()
         panel_width = self._panel.width()
-        panel_height = min(self._panel.height(), max(200, height - 40))
+        panel_height = min(self._panel.height(), max_panel_height)
         self._panel.move(max(0, (width - panel_width) // 2), max(0, (height - panel_height) // 2))
 
     def close_overlay(self) -> None:

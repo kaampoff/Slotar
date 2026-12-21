@@ -156,7 +156,7 @@ def create_repo(gh: str, slug: str) -> None:
         [
             gh, "repo", "create", slug,
             "--public",
-            "--description", "Slotar - ХАБ приложений и игр для Windows: запуск, сценарии, библиотека, новинки, мониторинг и кастомизация",
+            "--description", "Slotar — полезный инструмент для повседневного пользования",
         ]
     )
     log(f"Репозиторий создан: https://github.com/{slug}")

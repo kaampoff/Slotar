@@ -35,6 +35,7 @@ from core.paths import data_dir, logs_dir, resource
 from core.themes import resolve_colors
 from core.updater import releases_page_url
 from core.version import APP_NAME, APP_TAGLINE, AUTHOR, DISCORD_URL, GITHUB_REPO, __version__
+from ui.display_controls import DisplaySettingsPanel
 from ui.effects import BACKGROUND_PRESETS
 from ui.widgets import ToggleSwitch, confirm, hline
 
@@ -109,6 +110,7 @@ class SettingsPage(QWidget):
         self._refreshing = False
 
         self._build_language_card(content)
+        self._build_display_card(content)
         self._build_updates_card(content)
         self._build_behavior_card(content)
         self._build_data_card(content)
@@ -192,6 +194,22 @@ class SettingsPage(QWidget):
         self.config.update_settings(language=value)
         if previous != value:
             self.notify.emit("Язык применится после перезапуска Slotar · Language will apply after restarting Slotar", "info")
+
+    # ---------- экран: разрешение и герцовка ----------
+    def _build_display_card(self, parent: QWidget) -> None:
+        card, layout = self._make_card(parent, "Разрешение и герцовка")
+        desc = QLabel(
+            "Смените разрешение и частоту обновления экрана. Доступны режимы вашего монитора и своё разрешение — "
+            "если его поддерживает видеодрайвер.",
+            card,
+        )
+        desc.setObjectName("Small")
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        self._display_panel = DisplaySettingsPanel(self.config, card)
+        self._display_panel.notify.connect(self.notify.emit)
+        layout.addWidget(self._display_panel)
+        self._content_layout.addWidget(card)
 
     # ---------- обновления ----------
     def _build_updates_card(self, parent: QWidget) -> None:
@@ -638,7 +656,7 @@ class SettingsPage(QWidget):
         preset_title = QLabel("Фон окна", preset_row)
         preset_title.setStyleSheet("font-weight: 600;")
         preset_text.addWidget(preset_title)
-        preset_hint = QLabel("24 анимированных пресета или спокойный статичный фон.", preset_row)
+        preset_hint = QLabel(f"{len(BACKGROUND_PRESETS)} анимированных фонов под вашу тему или спокойный статичный фон.", preset_row)
         preset_hint.setObjectName("Small")
         preset_text.addWidget(preset_hint)
         preset_layout.addLayout(preset_text, 1)
@@ -672,6 +690,27 @@ class SettingsPage(QWidget):
         intensity_layout.addWidget(self._intensity_label)
         layout.addWidget(intensity_row)
 
+        speed_row = QWidget(card)
+        speed_row.setObjectName("Transparent")
+        speed_layout = QHBoxLayout(speed_row)
+        speed_layout.setContentsMargins(0, 2, 0, 2)
+        speed_layout.setSpacing(14)
+        speed_title = QLabel("Скорость анимации", speed_row)
+        speed_title.setStyleSheet("font-weight: 600;")
+        speed_layout.addWidget(speed_title, 1)
+        self._speed_slider = QSlider(Qt.Horizontal, speed_row)
+        self._speed_slider.setRange(25, 200)
+        self._speed_slider.setSingleStep(5)
+        self._speed_slider.setMinimumWidth(190)
+        self._speed_slider.valueChanged.connect(self._on_effects_changed)
+        speed_layout.addWidget(self._speed_slider, 0, Qt.AlignVCenter)
+        self._speed_label = QLabel("100%", speed_row)
+        self._speed_label.setObjectName("Small")
+        self._speed_label.setMinimumWidth(48)
+        self._speed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        speed_layout.addWidget(self._speed_label)
+        layout.addWidget(speed_row)
+
         self._snow_switch = ToggleSwitch(card)
         self._snow_switch.toggled.connect(self._on_effects_changed)
         layout.addWidget(self._switch_row(card, "Снег", "Падающие снежинки поверх окна.", self._snow_switch))
@@ -691,10 +730,12 @@ class SettingsPage(QWidget):
         if self._refreshing:
             return
         self._intensity_label.setText(f"{int(self._intensity_slider.value())}%")
+        self._speed_label.setText(f"{int(self._speed_slider.value())}%")
         self.config.update_settings(
             animation_enabled=bool(self._animations_switch.isChecked()),
             animation_preset=str(self._preset_combo.currentData() or "static"),
             animation_intensity=int(self._intensity_slider.value()),
+            animation_speed=int(self._speed_slider.value()),
             animation_snow=bool(self._snow_switch.isChecked()),
             animation_garland=bool(self._garland_switch.isChecked()),
             animation_transitions=bool(self._transitions_switch.isChecked()),
@@ -720,6 +761,37 @@ class SettingsPage(QWidget):
             self._notify_switch.set_checked_silent(bool(s.get("tray_notifications", True)))
             self._soft_close_switch.set_checked_silent(bool(s.get("soft_close", True)))
             self._auto_update_switch.set_checked_silent(bool(s.get("check_updates", True)))
+            if hasattr(self, "_animations_switch"):
+                self._animations_switch.set_checked_silent(bool(s.get("animation_enabled", False)))
+                self._snow_switch.set_checked_silent(bool(s.get("animation_snow", False)))
+                self._garland_switch.set_checked_silent(bool(s.get("animation_garland", False)))
+                self._transitions_switch.set_checked_silent(bool(s.get("animation_transitions", True)))
+                preset_id = str(s.get("animation_preset") or "static")
+                preset_index = self._preset_combo.findData(preset_id)
+                self._preset_combo.blockSignals(True)
+                self._preset_combo.setCurrentIndex(preset_index if preset_index >= 0 else 0)
+                self._preset_combo.blockSignals(False)
+                try:
+                    intensity_value = max(0, min(100, int(s.get("animation_intensity") or 60)))
+                except (TypeError, ValueError):
+                    intensity_value = 60
+                self._intensity_slider.blockSignals(True)
+                self._intensity_slider.setValue(intensity_value)
+                self._intensity_slider.blockSignals(False)
+                self._intensity_label.setText(f"{intensity_value}%")
+                try:
+                    speed_value = max(25, min(200, int(s.get("animation_speed") or 100)))
+                except (TypeError, ValueError):
+                    speed_value = 100
+                self._speed_slider.blockSignals(True)
+                self._speed_slider.setValue(speed_value)
+                self._speed_slider.blockSignals(False)
+                self._speed_label.setText(f"{speed_value}%")
+            if hasattr(self, "_display_panel"):
+                try:
+                    self._display_panel.reload_from_config()
+                except Exception:
+                    pass
             self._hotkey_timer.stop()
             hotkey = str(s.get("autoclicker_hotkey") or "")
             self._hotkey_edit.blockSignals(True)

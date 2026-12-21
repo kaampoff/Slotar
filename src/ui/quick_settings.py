@@ -11,11 +11,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from core import themes as theme_lib
+from ui.display_controls import DisplaySettingsPanel
 from ui.widgets import ToggleSwitch, fade_in_overlay, hline
 
 
@@ -24,6 +26,7 @@ class QuickSettingsOverlay(QWidget):
     theme_selected = Signal(str)
     settings_changed = Signal()
     open_settings_requested = Signal()
+    notify = Signal(str, str)
 
     def __init__(self, config: Any, theme_id: str, parent: QWidget) -> None:
         super().__init__(parent)
@@ -64,7 +67,20 @@ class QuickSettingsOverlay(QWidget):
         header.addWidget(close_btn)
         layout.addLayout(header)
 
-        theme_row = QWidget(self._panel)
+        self._scroll = QScrollArea(self._panel)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        content = QWidget()
+        content.setObjectName("Transparent")
+        self._body_layout = QVBoxLayout(content)
+        self._body_layout.setContentsMargins(0, 0, 6, 0)
+        self._body_layout.setSpacing(12)
+        self._scroll.setWidget(content)
+        layout.addWidget(self._scroll)
+
+        theme_row = QWidget(content)
         theme_row.setObjectName("Transparent")
         row_layout = QHBoxLayout(theme_row)
         row_layout.setContentsMargins(0, 0, 0, 0)
@@ -74,22 +90,26 @@ class QuickSettingsOverlay(QWidget):
         row_layout.addWidget(theme_label, 1)
         self._theme_combo = QComboBox(theme_row)
         self._theme_combo.setMinimumWidth(240)
-        for theme in theme_lib.all_themes():
-            self._theme_combo.addItem(str(theme.get("name") or theme.get("id")), str(theme.get("id")))
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         row_layout.addWidget(self._theme_combo, 0, Qt.AlignVCenter)
-        layout.addWidget(theme_row)
-        layout.addWidget(hline(self._panel))
+        self._body_layout.addWidget(theme_row)
+        self._body_layout.addWidget(hline(content))
 
-        self._add_switch(layout, "Анимации и фон", "animation_enabled")
-        self._add_switch(layout, "Снег", "animation_snow")
-        self._add_switch(layout, "Гирлянда", "animation_garland")
-        self._add_switch(layout, "Плавные переходы", "animation_transitions")
+        self._display_panel = DisplaySettingsPanel(self.config, content, compact=True)
+        self._display_panel.notify.connect(self.notify.emit)
+        self._body_layout.addWidget(self._display_panel)
+        self._body_layout.addWidget(hline(content))
 
-        layout.addWidget(hline(self._panel))
-        self._add_switch(layout, "Сворачивать в трей по крестику", "minimize_to_tray")
-        self._add_switch(layout, "Мягкое закрытие приложений", "soft_close")
-        self._add_switch(layout, "Проверять обновления при запуске", "check_updates")
+        self._add_switch("Анимации и фон", "animation_enabled")
+        self._add_switch("Снег", "animation_snow")
+        self._add_switch("Гирлянда", "animation_garland")
+        self._add_switch("Плавные переходы", "animation_transitions")
+
+        self._body_layout.addWidget(hline(content))
+        self._add_switch("Сворачивать в трей по крестику", "minimize_to_tray")
+        self._add_switch("Мягкое закрытие приложений", "soft_close")
+        self._add_switch("Проверять обновления при запуске", "check_updates")
+        self._body_layout.addStretch(1)
 
         footer = QHBoxLayout()
         footer.setSpacing(10)
@@ -106,10 +126,23 @@ class QuickSettingsOverlay(QWidget):
         footer.addWidget(done_btn)
         layout.addLayout(footer)
 
+        self._reload_theme_combo(theme_id)
         self.refresh_from_config(theme_id)
 
-    def _add_switch(self, layout: QVBoxLayout, title: str, key: str) -> None:
-        row = QWidget(self._panel)
+    def _reload_theme_combo(self, current: str = "") -> None:
+        current_id = current or str(self._theme_combo.currentData() or "")
+        self._theme_combo.blockSignals(True)
+        self._theme_combo.clear()
+        for theme in theme_lib.all_themes():
+            self._theme_combo.addItem(str(theme.get("name") or theme.get("id")), str(theme.get("id")))
+        idx = self._theme_combo.findData(current_id)
+        if idx < 0:
+            idx = 0
+        self._theme_combo.setCurrentIndex(idx)
+        self._theme_combo.blockSignals(False)
+
+    def _add_switch(self, title: str, key: str) -> None:
+        row = QWidget(self._scroll.widget())
         row.setObjectName("Transparent")
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(0, 1, 0, 1)
@@ -122,7 +155,7 @@ class QuickSettingsOverlay(QWidget):
         switch.toggled.connect(lambda checked, k=key: self._on_switch(k, checked))
         row_layout.addWidget(switch, 0, Qt.AlignVCenter)
         self._switches[key] = switch
-        layout.addWidget(row)
+        self._body_layout.addWidget(row)
 
     def _on_switch(self, key: str, checked: bool) -> None:
         if self._refreshing:
@@ -146,14 +179,13 @@ class QuickSettingsOverlay(QWidget):
             for key, switch in self._switches.items():
                 switch.set_checked_silent(bool(settings.get(key, key not in ("animation_enabled", "animation_snow", "animation_garland", "animation_transitions"))))
             current = theme_id or str(settings.get("theme") or "")
-            idx = self._theme_combo.findData(current)
-            if idx < 0:
-                idx = 0
-            self._theme_combo.blockSignals(True)
-            self._theme_combo.setCurrentIndex(idx)
-            self._theme_combo.blockSignals(False)
+            self._reload_theme_combo(current)
         finally:
             self._refreshing = False
+        try:
+            self._display_panel.reload_from_config()
+        except Exception:
+            pass
 
     def open_overlay(self, theme_id: str = "") -> None:
         self.refresh_from_config(theme_id)
@@ -167,11 +199,20 @@ class QuickSettingsOverlay(QWidget):
         fade_in_overlay(self)
 
     def _center_panel(self) -> None:
-        self._panel.adjustSize()
         width = self.width()
         height = self.height()
+        panel_width = min(540, max(360, width - 40))
+        self._panel.setFixedWidth(panel_width)
+        max_panel_height = max(220, height - 30)
+        # header ~50, footer ~46, margins ~38
+        max_scroll_height = max(140, max_panel_height - 134)
+        content = self._scroll.widget()
+        if content is not None:
+            content_h = content.sizeHint().height()
+            self._scroll.setFixedHeight(min(content_h, max_scroll_height))
+        self._panel.adjustSize()
         panel_width = self._panel.width()
-        panel_height = min(self._panel.height(), max(200, height - 40))
+        panel_height = min(self._panel.height(), max_panel_height)
         self._panel.move(max(0, (width - panel_width) // 2), max(0, (height - panel_height) // 2))
 
     def close_overlay(self) -> None:

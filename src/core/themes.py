@@ -416,8 +416,41 @@ def load_custom_themes() -> list[dict[str, Any]]:
     return themes
 
 
+_HIDDEN_BUILTINS: set[str] = set()
+BUILTIN_THEME_IDS = {str(t.get("id")) for t in BUILTIN_THEMES}
+
+
+def set_hidden_builtins(ids: Any) -> None:
+    """Запоминает скрытые пользователем встроенные темы."""
+    global _HIDDEN_BUILTINS
+    if isinstance(ids, (list, tuple, set)):
+        _HIDDEN_BUILTINS = {str(item) for item in ids if str(item) in BUILTIN_THEME_IDS}
+    else:
+        _HIDDEN_BUILTINS = set()
+
+
+def hidden_builtins() -> list[str]:
+    return sorted(_HIDDEN_BUILTINS)
+
+
+def is_builtin_theme(theme_id: str) -> bool:
+    return str(theme_id) in BUILTIN_THEME_IDS
+
+
+def hide_builtin_theme(theme_id: str) -> bool:
+    theme_id = str(theme_id)
+    if theme_id in BUILTIN_THEME_IDS:
+        _HIDDEN_BUILTINS.add(theme_id)
+        return True
+    return False
+
+
+def restore_builtin_themes() -> None:
+    _HIDDEN_BUILTINS.clear()
+
+
 def all_themes() -> list[dict[str, Any]]:
-    return [dict(t) for t in BUILTIN_THEMES] + load_custom_themes()
+    return [dict(t) for t in BUILTIN_THEMES if str(t.get("id")) not in _HIDDEN_BUILTINS] + load_custom_themes()
 
 
 def get_theme(theme_id: str) -> dict[str, Any] | None:

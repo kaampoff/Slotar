@@ -85,7 +85,20 @@ def capture_virtual_screen() -> tuple[QImage, QRect]:
 
 
 def full_screen_copy() -> QImage:
-    image, _ = capture_virtual_screen()
+    """Снимок только основного монитора (без второго экрана)."""
+    app = QGuiApplication.instance()
+    screen = app.primaryScreen() if app is not None else None
+    if screen is None:
+        raise SlxError("Не удалось получить основной экран")
+    geometry = screen.geometry()
+    if geometry.width() <= 0 or geometry.height() <= 0:
+        raise SlxError("Не удалось получить размер экрана")
+    pixmap = screen.grabWindow(0)
+    if pixmap.isNull():
+        raise SlxError("Не удалось сделать снимок экрана")
+    pixmap = pixmap.scaled(geometry.width(), geometry.height(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    image = pixmap.toImage().convertToFormat(QImage.Format_ARGB32)
+    image.setDevicePixelRatio(1.0)
     return image
 
 

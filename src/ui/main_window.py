@@ -195,8 +195,13 @@ class MainWindow(QMainWindow):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setMinimumSize(1020, 660)
 
+        theme_lib.set_hidden_builtins(config.settings().get("themes_hidden") or [])
         active_theme_id = str(config.settings().get("theme") or "graphite")
-        self.theme: dict[str, Any] = theme_lib.get_theme(active_theme_id) or dict(theme_lib.BUILTIN_THEMES[0])
+        self.theme: dict[str, Any] = theme_lib.get_theme(active_theme_id) or (
+            theme_lib.all_themes()[0] if theme_lib.all_themes() else dict(theme_lib.BUILTIN_THEMES[0])
+        )
+        if str(self.theme.get("id")) != active_theme_id:
+            config.set_setting("theme", self.theme["id"])
 
         self._build_ui()
         self._build_shortcuts()
@@ -332,6 +337,7 @@ class MainWindow(QMainWindow):
         self._quick_overlay.theme_selected.connect(self._apply_theme_by_id)
         self._quick_overlay.settings_changed.connect(self._on_quick_settings_changed)
         self._quick_overlay.open_settings_requested.connect(self._open_settings)
+        self._quick_overlay.notify.connect(self.show_toast)
         self._section_picker.section_chosen.connect(self._on_section_picker_chosen)
 
         self._tab_bar.tab_selected.connect(self._select_tab)
@@ -368,6 +374,7 @@ class MainWindow(QMainWindow):
         self.library_page.manual_add_requested.connect(self._on_add_app)
 
         self.customization_page.apply_requested.connect(self._apply_theme_by_id)
+        self.themes_page.themes_changed.connect(self._on_hidden_themes_changed)
         self.customization_page.notify.connect(self.show_toast)
         self.customization_page.effects_changed.connect(self._apply_effects_settings)
         self.customization_page.tile_appearance_changed.connect(self._apply_tile_appearance)
@@ -588,6 +595,19 @@ class MainWindow(QMainWindow):
 
     def _on_section_picker_chosen(self, key: str) -> None:
         self._on_landing_navigate(key)
+
+    def _on_hidden_themes_changed(self) -> None:
+        hidden = theme_lib.hidden_builtins()
+        self.config.update_settings(themes_hidden=list(hidden))
+        visible_ids = {str(item.get("id")) for item in theme_lib.all_themes()}
+        if str(self.theme.get("id")) not in visible_ids:
+            visible = theme_lib.all_themes()
+            fallback = dict(visible[0]) if visible else dict(theme_lib.BUILTIN_THEMES[0])
+            self._apply_theme(fallback, persist=True)
+        try:
+            self._quick_overlay.refresh_from_config(str(self.theme.get("id") or ""))
+        except Exception:
+            pass
 
     def _on_quick_settings_changed(self) -> None:
         self._apply_effects_settings()
@@ -866,10 +886,11 @@ class MainWindow(QMainWindow):
         self._scenario_stopping.clear()
         self._busy.clear()
         self._awaiting.clear()
+        theme_lib.set_hidden_builtins(self.config.settings().get("themes_hidden") or [])
         theme_id = str(self.config.settings().get("theme") or "graphite")
         theme = theme_lib.get_theme(theme_id)
         if theme is None:
-            theme = dict(theme_lib.BUILTIN_THEMES[0])
+            theme = theme_lib.all_themes()[0] if theme_lib.all_themes() else dict(theme_lib.BUILTIN_THEMES[0])
             self.config.set_setting("theme", theme["id"])
         self.themes_page.reload(theme["id"])
         self._apply_theme(theme, persist=False)
@@ -1170,6 +1191,10 @@ class MainWindow(QMainWindow):
             intensity = int(settings.get("animation_intensity") or 60)
         except (TypeError, ValueError):
             intensity = 60
+        try:
+            speed = int(settings.get("animation_speed") or 100)
+        except (TypeError, ValueError):
+            speed = 100
         self._animations_enabled = enabled
         self._transitions_enabled = enabled and bool(settings.get("animation_transitions", True))
         try:
@@ -1182,12 +1207,13 @@ class MainWindow(QMainWindow):
             return
         self._bg_effects.set_theme(self.theme)
         self._overlay_effects.set_theme(self.theme)
-        self._bg_effects.apply_settings(enabled, preset, intensity)
+        self._bg_effects.apply_settings(enabled, preset, intensity, speed)
         self._overlay_effects.apply_settings(
             enabled,
             bool(settings.get("animation_snow", False)),
             bool(settings.get("animation_garland", False)),
             intensity,
+            speed,
         )
         visible = self._window_effects_active()
         self._bg_effects.set_window_visible(visible)

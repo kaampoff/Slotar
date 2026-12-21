@@ -128,6 +128,7 @@ class ThemeCard(QFrame):
 class ThemesPage(QWidget):
     apply_requested = Signal(str)
     notify = Signal(str, str)
+    themes_changed = Signal()
 
     def __init__(self, active_theme_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -157,6 +158,12 @@ class ThemesPage(QWidget):
         self._create_btn.setCursor(Qt.PointingHandCursor)
         self._create_btn.clicked.connect(self._create_theme)
         header.addWidget(self._create_btn)
+        self._restore_builtins_btn = QPushButton("Вернуть встроенные", self)
+        self._restore_builtins_btn.setObjectName("Secondary")
+        self._restore_builtins_btn.setCursor(Qt.PointingHandCursor)
+        self._restore_builtins_btn.setToolTip("Вернуть все встроенные темы, которые вы скрыли или удалили")
+        self._restore_builtins_btn.clicked.connect(self._restore_builtin_themes)
+        header.addWidget(self._restore_builtins_btn)
         root.addLayout(header)
 
         body = QHBoxLayout()
@@ -269,6 +276,8 @@ class ThemesPage(QWidget):
             self._grid.addWidget(card, index // 2, index % 2)
             self._cards[theme["id"]] = card
         self._panel.setVisible(bool(self._themes))
+        if hasattr(self, "_restore_builtins_btn"):
+            self._restore_builtins_btn.setVisible(bool(theme_lib.hidden_builtins()))
         self._update_preview()
 
     def _theme_by_id(self, theme_id: str) -> dict[str, Any] | None:
@@ -301,7 +310,13 @@ class ThemesPage(QWidget):
         self._toggle_preview_actions(True)
         self._apply_btn.setVisible(not is_active)
         self._edit_btn.setVisible(is_custom)
-        self._delete_btn.setVisible(is_custom)
+        self._delete_btn.setVisible(True)
+        if is_custom:
+            self._delete_btn.setText("Удалить")
+            self._delete_btn.setToolTip("Удалить свою тему")
+        else:
+            self._delete_btn.setText("Убрать тему")
+            self._delete_btn.setToolTip("Удалить встроенную тему из списка (её можно вернуть кнопкой «Вернуть встроенные»)")
         self._dup_btn.setText("Дублировать" if is_custom else "Создать свою")
 
     def set_active_theme(self, theme_id: str) -> None:
@@ -346,23 +361,49 @@ class ThemesPage(QWidget):
 
     def _delete_selected(self) -> None:
         theme = self._theme_by_id(self._selected_id)
-        if theme is None or not theme.get("custom"):
+        if theme is None:
             return
-        if not confirm(
-            self.window(),
-            "Удалить тему?",
-            f"Тема «{theme.get('name')}» будет удалена.",
-            confirm_text="Удалить",
-            danger=True,
-        ):
-            return
-        theme_lib.delete_custom_theme(theme["id"])
+        is_custom = bool(theme.get("custom"))
+        if is_custom:
+            if not confirm(
+                self.window(),
+                "Удалить тему?",
+                f"Тема «{theme.get('name')}» будет удалена.",
+                confirm_text="Удалить",
+                danger=True,
+            ):
+                return
+            theme_lib.delete_custom_theme(theme["id"])
+        else:
+            if not confirm(
+                self.window(),
+                "Убрать встроенную тему?",
+                f"Тема «{theme.get('name')}» будет убрана из списка. Вернуть её можно кнопкой «Вернуть встроенные».",
+                confirm_text="Убрать",
+                danger=True,
+            ):
+                return
+            theme_lib.hide_builtin_theme(theme["id"])
+        visible = theme_lib.all_themes()
         was_active = theme["id"] == self._active_id
-        fallback = "graphite"
+        fallback = str(visible[0]["id"]) if visible else str(theme_lib.BUILTIN_THEMES[0]["id"])
         self.reload(fallback if was_active else self._active_id)
         if was_active:
             self.apply_requested.emit(fallback)
-        self.notify.emit(f"Тема «{theme.get('name')}» удалена", "info")
+        self.themes_changed.emit()
+        if is_custom:
+            self.notify.emit(f"Тема «{theme.get('name')}» удалена", "info")
+        else:
+            self.notify.emit(f"Тема «{theme.get('name')}» убрана из списка", "info")
+
+    def _restore_builtin_themes(self) -> None:
+        if not theme_lib.hidden_builtins():
+            self.notify.emit("Все встроенные темы уже на месте", "info")
+            return
+        theme_lib.restore_builtin_themes()
+        self.reload(self._selected_id)
+        self.themes_changed.emit()
+        self.notify.emit("Встроенные темы возвращены", "success")
 
     # ---------- импорт / экспорт ----------
     def _export_selected(self) -> None:

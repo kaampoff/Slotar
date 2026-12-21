@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 from core.themes import resolve_colors
@@ -38,6 +38,16 @@ BACKGROUND_PRESETS: list[tuple[str, str]] = [
     ("glitch", "Глитч"),
     ("ripples", "Круги на воде"),
     ("snowfield", "Ледяные искры"),
+    ("petals", "Лепестки"),
+    ("embers", "Угольки"),
+    ("ribbons", "Ленты"),
+    ("hexagons", "Гексагоны"),
+    ("spiral", "Спираль"),
+    ("rays", "Лучи"),
+    ("mosaic", "Мозаика"),
+    ("topography", "Топография"),
+    ("blobs", "Цветные пятна"),
+    ("meteor_shower", "Метеорный поток"),
 ]
 PRESET_IDS = {pid for pid, _ in BACKGROUND_PRESETS}
 
@@ -60,6 +70,7 @@ class AnimatedBackground(QWidget):
         self._colors: dict[str, str] = resolve_colors({})
         self._preset = "static"
         self._intensity = 0.6
+        self._speed = 1.0
         self._enabled = False
         self._window_visible = True
         self._elapsed = 0.0
@@ -75,10 +86,14 @@ class AnimatedBackground(QWidget):
         self._colors = resolve_colors(self._theme)
         self.update()
 
-    def apply_settings(self, enabled: bool, preset: str, intensity: int) -> None:
+    def apply_settings(self, enabled: bool, preset: str, intensity: int, speed: int = 100) -> None:
         self._enabled = bool(enabled)
         self._preset = preset if preset in PRESET_IDS else "static"
         self._intensity = max(0.0, min(1.0, float(intensity) / 100.0))
+        try:
+            self._speed = max(0.25, min(2.0, float(speed) / 100.0))
+        except (TypeError, ValueError):
+            self._speed = 1.0
         self._build_seeds()
         self._sync_timer()
         self.update()
@@ -125,6 +140,16 @@ class AnimatedBackground(QWidget):
             "glitch": 28,
             "ripples": 4,
             "snowfield": 50,
+            "petals": 34,
+            "embers": 46,
+            "ribbons": 6,
+            "hexagons": 16,
+            "spiral": 40,
+            "rays": 8,
+            "mosaic": 28,
+            "topography": 6,
+            "blobs": 8,
+            "meteor_shower": 26,
         }.get(self._preset, 30)
         count = max(4, int(base_count * (0.45 + self._intensity * 0.95)))
         self._seeds = [
@@ -138,7 +163,7 @@ class AnimatedBackground(QWidget):
         self._last_tick = now
         if not (self._enabled and self._window_visible and self._preset != "static"):
             return
-        self._elapsed += dt * (0.55 + self._intensity * 0.9)
+        self._elapsed += dt * (0.55 + self._intensity * 0.9) * self._speed
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -482,6 +507,174 @@ class AnimatedBackground(QWidget):
             p.setBrush(_color("#dcecff" if sz > 0.35 else self._accent2, alpha))
             p.drawEllipse(QPointF(x * w, y * h), 0.9 + sz * 1.6, 0.9 + sz * 1.6)
 
+    def _draw_petals(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._warning, self._success)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            x = (sx + math.sin(t * 0.45 * sp + ph) * 0.045) % 1.0
+            y = (sy + t * 0.045 * (0.45 + sp)) % 1.0
+            p.save()
+            p.translate(x * w, y * h)
+            p.rotate(math.degrees(t * 0.8 * sp + ph))
+            p.setPen(Qt.NoPen)
+            p.setBrush(_color(colors[i % len(colors)], int(40 + 70 * sz)))
+            rx, ry = 3.0 + sz * 4.5, 1.8 + sz * 2.6
+            p.drawEllipse(QPointF(-rx * 0.7, 0), rx, ry)
+            p.setBrush(_color("#ffffff", 30))
+            p.drawEllipse(QPointF(-rx * 0.9, -ry * 0.25), rx * 0.45, ry * 0.45)
+            p.restore()
+
+    def _draw_embers(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._warning, self._accent2)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            x = (sx + math.sin(t * 0.6 * sp + ph) * 0.03) % 1.0
+            y = 1.0 - ((sy + t * 0.085 * (0.45 + sp)) % 1.0)
+            fade = max(0.0, min(1.0, (1.0 - y) * 1.25))
+            alpha = int((30 + 150 * sz) * fade)
+            if alpha <= 2:
+                continue
+            color = colors[i % len(colors)]
+            r = 1.1 + sz * 2.1
+            p.setPen(Qt.NoPen)
+            p.setBrush(_color(color, alpha // 3))
+            p.drawEllipse(QPointF(x * w, y * h), r * 2.4, r * 2.4)
+            p.setBrush(_color(color, alpha))
+            p.drawEllipse(QPointF(x * w, y * h), r, r)
+
+    def _draw_ribbons(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._success, self._warning)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            path = QPainterPath()
+            base_y = h * (0.14 + i * 0.1 + sy * 0.06)
+            path.moveTo(0, base_y)
+            steps = 28
+            for k in range(steps + 1):
+                x = w * k / steps
+                y = base_y + math.sin(k * 0.42 + t * 0.5 * sp + ph) * (22 + sz * 34)
+                y += math.sin(k * 0.9 - t * 0.3 * sp) * (6 + sz * 10)
+                path.lineTo(x, y)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(_color(colors[i % len(colors)], int(34 + 50 * sz)), 1.4 + sz * 2.2))
+            p.drawPath(path)
+
+    def _draw_hexagons(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._success)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            cx = (sx + math.sin(t * 0.18 * sp + ph) * 0.04) * w
+            cy = (sy + math.cos(t * 0.14 * sp + ph) * 0.04) * h
+            radius = 14 + sz * 46
+            angle = t * 0.22 * sp + ph
+            polygon = QPolygonF(
+                [
+                    QPointF(
+                        cx + math.cos(angle + k * math.pi / 3) * radius,
+                        cy + math.sin(angle + k * math.pi / 3) * radius,
+                    )
+                    for k in range(6)
+                ]
+            )
+            color = colors[i % len(colors)]
+            p.setBrush(_color(color, 10 + int(sz * 12)))
+            p.setPen(QPen(_color(color, 55), 1.3))
+            p.drawPolygon(polygon)
+
+    def _draw_spiral(self, p: QPainter, w: float, h: float, t: float) -> None:
+        cx, cy = w * 0.5, h * 0.5
+        colors = (self._accent, self._accent2, self._warning)
+        p.setPen(Qt.NoPen)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            frac = (i + 1) / max(2, len(self._seeds))
+            angle = frac * 13.0 + t * (0.35 + sp * 0.25) + ph * 0.15
+            radius = (frac ** 0.85) * min(w, h) * (0.18 + sz * 0.32)
+            x = cx + math.cos(angle) * radius
+            y = cy + math.sin(angle) * radius * 0.78
+            alpha = int(35 + 130 * (0.5 + 0.5 * math.sin(t * 1.5 + ph + frac * 6)))
+            p.setBrush(_color(colors[int(frac * 3) % len(colors)], alpha))
+            p.drawEllipse(QPointF(x, y), 1.1 + sz * 2.2, 1.1 + sz * 2.2)
+
+    def _draw_rays(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._warning, self._success)
+        origins = ((-0.1 * w, -0.1 * h), (1.1 * w, -0.1 * h), (-0.1 * w, 1.1 * h), (1.1 * w, 1.1 * h))
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            ox, oy = origins[i % len(origins)]
+            angle = math.atan2(h * 0.5 - oy, w * 0.5 - ox) + math.sin(t * 0.12 * sp + ph) * 0.55 + (sx - 0.5) * 0.7
+            length = max(w, h) * 1.25
+            spread = 0.025 + sz * 0.055
+            tip = QPointF(ox + math.cos(angle) * length, oy + math.sin(angle) * length)
+            left = QPointF(ox + math.cos(angle - spread) * length, oy + math.sin(angle - spread) * length)
+            right = QPointF(ox + math.cos(angle + spread) * length, oy + math.sin(angle + spread) * length)
+            alpha = int(8 + 16 * (0.5 + 0.5 * math.sin(t * 0.4 * sp + ph)))
+            p.setPen(Qt.NoPen)
+            p.setBrush(_color(colors[i % len(colors)], alpha))
+            p.drawPolygon(QPolygonF([QPointF(ox, oy), left, tip, right]))
+
+    def _draw_mosaic(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._success, self._warning)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            cx = (sx + math.sin(t * 0.22 * sp + ph) * 0.03) * w
+            cy = (sy + math.cos(t * 0.18 * sp + ph) * 0.03) * h
+            size = 18 + sz * 34
+            p.save()
+            p.translate(cx, cy)
+            p.rotate(math.degrees(t * 0.15 * sp + ph))
+            color = colors[i % len(colors)]
+            p.setPen(QPen(_color(color, 42), 1.0))
+            p.setBrush(_color(color, 12 + int(sz * 16)))
+            p.drawRoundedRect(QRectF(-size / 2, -size / 2, size, size), 4, 4)
+            p.restore()
+
+    def _draw_topography(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._success, self._warning)
+        p.setBrush(Qt.NoBrush)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            cx, cy = sx * w, sy * h
+            color = colors[i % len(colors)]
+            for ring in range(5):
+                base_r = 34 + ring * 32 + sz * 22
+                path = QPainterPath()
+                steps = 36
+                for k in range(steps + 1):
+                    angle = k / steps * math.pi * 2
+                    ripple = 1.0 + 0.11 * math.sin(angle * 3 + t * 0.28 * sp + ph) + 0.06 * math.sin(angle * 5 - t * 0.2)
+                    r = base_r * ripple
+                    x = cx + math.cos(angle) * r
+                    y = cy + math.sin(angle) * r * 0.82
+                    if k == 0:
+                        path.moveTo(x, y)
+                    else:
+                        path.lineTo(x, y)
+                alpha = int((48 - ring * 6) * (0.55 + 0.45 * math.sin(t * 0.3 + ph + ring)))
+                p.setPen(QPen(_color(color, max(8, alpha)), 1.1))
+                p.drawPath(path)
+
+    def _draw_blobs(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._success, self._warning)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            cx = (sx + math.sin(t * 0.16 * sp + ph) * 0.12) * w
+            cy = (sy + math.cos(t * 0.13 * sp + ph) * 0.12) * h
+            radius = (0.16 + sz * 0.24) * min(w, h)
+            color = _color(colors[i % len(colors)], 24 + int(sz * 22))
+            gradient = QRadialGradient(QPointF(cx, cy), radius)
+            gradient.setColorAt(0.0, color)
+            transparent = QColor(color)
+            transparent.setAlpha(0)
+            gradient.setColorAt(1.0, transparent)
+            p.setPen(Qt.NoPen)
+            p.setBrush(gradient)
+            p.drawEllipse(QPointF(cx, cy), radius, radius)
+
+    def _draw_meteor_shower(self, p: QPainter, w: float, h: float, t: float) -> None:
+        colors = (self._accent, self._accent2, self._warning)
+        for i, (sx, sy, sp, ph, sz) in enumerate(self._seeds):
+            x = (sx + t * 0.17 * (0.55 + sp)) % 1.25 - 0.15
+            y = (sy + t * 0.12 * (0.55 + sp)) % 1.25 - 0.15
+            tail = 28 + sz * 80
+            color = colors[i % len(colors)]
+            p.setPen(QPen(_color(color, 65), 1.1 + sz))
+            p.drawLine(QPointF(x * w, y * h), QPointF(x * w - tail, y * h - tail * 0.5))
+            p.setPen(Qt.NoPen)
+            p.setBrush(_color("#ffffff", 190))
+            p.drawEllipse(QPointF(x * w, y * h), 1.4 + sz * 1.2, 1.4 + sz * 1.2)
+
 
 class EffectsOverlay(QWidget):
     """Верхний слой: снег по всему окну и гирлянда по верхнему краю."""
@@ -496,6 +689,7 @@ class EffectsOverlay(QWidget):
         self._snow = False
         self._garland = False
         self._intensity = 0.6
+        self._speed = 1.0
         self._window_visible = True
         self._elapsed = 0.0
         self._last_tick = time.perf_counter()
@@ -509,11 +703,15 @@ class EffectsOverlay(QWidget):
         self._colors = resolve_colors(dict(theme or {}))
         self.update()
 
-    def apply_settings(self, enabled: bool, snow: bool, garland: bool, intensity: int) -> None:
+    def apply_settings(self, enabled: bool, snow: bool, garland: bool, intensity: int, speed: int = 100) -> None:
         self._enabled = bool(enabled)
         self._snow = bool(snow)
         self._garland = bool(garland)
         self._intensity = max(0.0, min(1.0, float(intensity) / 100.0))
+        try:
+            self._speed = max(0.25, min(2.0, float(speed) / 100.0))
+        except (TypeError, ValueError):
+            self._speed = 1.0
         self._build_flakes()
         self._sync_timer()
         self.update()
@@ -547,7 +745,7 @@ class EffectsOverlay(QWidget):
         self._last_tick = now
         if not (self._enabled and self._window_visible and (self._snow or self._garland)):
             return
-        self._elapsed += dt * (0.65 + self._intensity * 0.7)
+        self._elapsed += dt * (0.65 + self._intensity * 0.7) * self._speed
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802

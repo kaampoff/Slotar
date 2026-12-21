@@ -6,10 +6,10 @@ release.py сам увеличит патч-версию перед следую
 from __future__ import annotations
 
 APP_NAME = "Slotar"
-APP_TAGLINE = "ХАБ приложений и игр для Windows - больше, чем пульт включения"
+APP_TAGLINE = "Полезный инструмент для повседневного пользования."
 APP_ID = "Slotar"
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 # Формат: "владелец/репозиторий". Используется для проверки обновлений и ссылок в интерфейсе.
 GITHUB_REPO = "kaampoff/Slotar"

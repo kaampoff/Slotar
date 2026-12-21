@@ -203,6 +203,26 @@ class CustomizationPage(QWidget):
         self._intensity_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         intensity_layout.addWidget(self._intensity_label)
         layout.addWidget(intensity_row)
+        speed_row = QWidget(card)
+        speed_row.setObjectName("Transparent")
+        speed_layout = QHBoxLayout(speed_row)
+        speed_layout.setContentsMargins(0, 0, 0, 0)
+        speed_layout.setSpacing(14)
+        speed_title = QLabel("Скорость анимации", speed_row)
+        speed_title.setStyleSheet("font-weight: 600;")
+        speed_layout.addWidget(speed_title, 1)
+        self._speed_slider = QSlider(Qt.Horizontal, speed_row)
+        self._speed_slider.setRange(25, 200)
+        self._speed_slider.setSingleStep(5)
+        self._speed_slider.setMinimumWidth(190)
+        self._speed_slider.valueChanged.connect(self._on_effects_changed)
+        speed_layout.addWidget(self._speed_slider, 0, Qt.AlignVCenter)
+        self._speed_label = QLabel("100%", speed_row)
+        self._speed_label.setObjectName("Small")
+        self._speed_label.setMinimumWidth(48)
+        self._speed_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        speed_layout.addWidget(self._speed_label)
+        layout.addWidget(speed_row)
         self._snow_switch = ToggleSwitch(card)
         self._snow_switch.toggled.connect(self._on_effects_changed)
         layout.addWidget(self._switch_row(card, "Снег", "Падающие снежинки поверх окна.", self._snow_switch))
@@ -325,10 +345,12 @@ class CustomizationPage(QWidget):
         if self._refreshing:
             return
         self._intensity_label.setText(f"{int(self._intensity_slider.value())}%")
+        self._speed_label.setText(f"{int(self._speed_slider.value())}%")
         self.config.update_settings(
             animation_enabled=bool(self._animations_switch.isChecked()),
             animation_preset=str(self._preset_combo.currentData() or "static"),
             animation_intensity=int(self._intensity_slider.value()),
+            animation_speed=int(self._speed_slider.value()),
             animation_snow=bool(self._snow_switch.isChecked()),
             animation_garland=bool(self._garland_switch.isChecked()),
             animation_transitions=bool(self._transitions_switch.isChecked()),
@@ -367,6 +389,14 @@ class CustomizationPage(QWidget):
             self._intensity_slider.setValue(intensity)
             self._intensity_slider.blockSignals(False)
             self._intensity_label.setText(f"{intensity}%")
+            try:
+                speed = max(25, min(200, int(s.get("animation_speed") or 100)))
+            except (TypeError, ValueError):
+                speed = 100
+            self._speed_slider.blockSignals(True)
+            self._speed_slider.setValue(speed)
+            self._speed_slider.blockSignals(False)
+            self._speed_label.setText(f"{speed}%")
 
             style = str(s.get("tile_style") or "solid")
             idx = self._tile_style_combo.findData(style)
