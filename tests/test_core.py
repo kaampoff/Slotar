@@ -563,6 +563,21 @@ class ThemeTests(unittest.TestCase):
             self.assertIsNone(themes.get_theme(saved["id"]))
             self.assertFalse(themes.delete_custom_theme("slotar-neon"))
 
+    def test_custom_themes_are_listed_first(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(themes, "themes_dir", return_value=Path(tmp)):
+            older = themes.make_custom_copy(themes.BUILTIN_THEMES[0], "Старая")
+            older["created_at"] = 1000.0
+            older = themes.save_custom_theme(older)
+            newer = themes.make_custom_copy(themes.BUILTIN_THEMES[1], "Новая")
+            newer["created_at"] = 2000.0
+            newer = themes.save_custom_theme(newer)
+            listed = themes.all_themes()
+            self.assertEqual([t["id"] for t in listed[:2]], [newer["id"], older["id"]])
+            custom_count = sum(1 for t in listed if t.get("custom"))
+            self.assertEqual(custom_count, 2)
+            self.assertTrue(all(t.get("custom") for t in listed[:custom_count]))
+            self.assertTrue(all(not t.get("custom") for t in listed[custom_count:]))
+
     def test_export_import_and_validation(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(themes, "themes_dir", return_value=Path(tmp) / "themes"):
             path = Path(tmp) / "theme.json"

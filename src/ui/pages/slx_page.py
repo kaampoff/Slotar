@@ -228,7 +228,7 @@ class SlxPage(QWidget):
             path = slx_dir()
         except Exception:
             path = default_slx_dir()
-        self._recent_path_label.setText(f"{tr('Папка')}: {path}")
+        self._recent_path_label.setText(f"{tr('Папка')}: {path} · {tr('по месяцам')}")
 
     def choose_folder(self) -> None:
         try:

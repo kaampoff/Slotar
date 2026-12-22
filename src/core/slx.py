@@ -111,10 +111,17 @@ def full_screen_copy() -> QImage:
     return image
 
 
+def month_folder_name(moment: datetime | None = None) -> str:
+    """Имя подпапки для снимков в формате YYYY-MM."""
+    return (moment or datetime.now()).strftime("%Y-%m")
+
+
 def save_image(image: QImage, directory: Path | None = None, prefix: str = "SlX", extension: str = "png") -> Path:
-    folder = Path(directory) if directory else slx_dir()
+    base = Path(directory) if directory else slx_dir()
+    now = datetime.now()
+    folder = base / month_folder_name(now)
     folder.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    stamp = now.strftime("%Y-%m-%d_%H-%M-%S")
     target = folder / f"{prefix}_{stamp}.{extension}"
     counter = 2
     while target.exists():
@@ -130,12 +137,21 @@ def list_recent_files(limit: int = 12) -> list[Path]:
     folder = slx_dir()
     items: list[Path] = []
     try:
-        for entry in folder.iterdir():
-            if entry.is_file() and entry.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp"):
-                items.append(entry)
+        entries = list(folder.rglob("*"))
     except OSError:
         return []
-    items.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+    for entry in entries:
+        try:
+            if entry.is_file() and entry.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp"):
+                items.append(entry)
+        except OSError:
+            continue
+    def _mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+    items.sort(key=_mtime, reverse=True)
     return items[: max(1, int(limit))]
 
 

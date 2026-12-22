@@ -80,12 +80,32 @@ class SlxCoreTests(unittest.TestCase):
             second = slx.save_image(image)
             self.assertTrue(first.exists() and second.exists())
             self.assertNotEqual(first.name, second.name)
+            self.assertRegex(first.parent.name, r"^\d{4}-\d{2}$")
+            self.assertEqual(first.parent.parent, Path(folder))
+            self.assertEqual(second.parent, first.parent)
             recent = slx.list_recent_files(10)
             self.assertEqual(len(recent), 2)
             self.assertIn(first, recent)
             self.assertTrue(all(p.suffix == ".png" for p in recent))
             self.assertFalse(hasattr(slx, "ScreenRecorder"))
             self.assertFalse(hasattr(slx, "FfmpegMp4Writer"))
+
+    def test_recent_files_include_month_folders_and_legacy_root_files(self):
+        from PySide6.QtGui import QColor, QImage
+
+        from core import slx
+
+        folder = tempfile.mkdtemp(prefix="slx-dir-", dir=tempfile.gettempdir())
+        image = QImage(32, 24, QImage.Format_ARGB32)
+        image.fill(QColor(90, 20, 40))
+        with mock.patch.dict(os.environ, {"SLOTAR_SLX_DIR": folder}):
+            saved = slx.save_image(image)
+            legacy = Path(folder) / "SlX_legacy.png"
+            image.save(str(legacy), "PNG")
+            recent = slx.list_recent_files(10)
+            self.assertIn(saved, recent)
+            self.assertIn(legacy, recent)
+            self.assertEqual(saved.parent.name, slx.month_folder_name())
 
     def test_blur_and_pixelate_change_only_selected_region(self):
         from PySide6.QtCore import QRect
@@ -319,7 +339,7 @@ class SlxUiTests(unittest.TestCase):
             self.assertIsNone(page._overlay)
             clipboard_image = QApplication.clipboard().image()
             self.assertEqual((clipboard_image.width(), clipboard_image.height()), (80, 60))
-            self.assertEqual(len(list(Path(folder).glob("SlX_*.png"))), 1)
+            self.assertEqual(len(list(Path(folder).rglob("SlX_*.png"))), 1)
             chosen = tempfile.mkdtemp(prefix="slx-save-dir-", dir=tempfile.gettempdir())
             with mock.patch.dict(os.environ, {"SLOTAR_SLX_DIR": ""}), \
                     mock.patch.object(slx_page_module.QFileDialog, "getExistingDirectory", return_value=chosen):
@@ -371,8 +391,9 @@ class SlxUiTests(unittest.TestCase):
             clipboard_image = QApplication.clipboard().image()
             self.assertFalse(clipboard_image.isNull())
             self.assertEqual((clipboard_image.width(), clipboard_image.height()), (160, 100))
-            saved_files = list(Path(folder).glob("SlX_*.png"))
+            saved_files = list(Path(folder).rglob("SlX_*.png"))
             self.assertEqual(len(saved_files), 1)
+            self.assertRegex(saved_files[0].parent.name, r"^\d{4}-\d{2}$")
 
     def test_capture_region_does_not_start_over_modal_dialog(self):
         import ui.pages.slx_page as slx_page_module

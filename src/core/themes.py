@@ -450,7 +450,10 @@ def restore_builtin_themes() -> None:
 
 
 def all_themes() -> list[dict[str, Any]]:
-    return [dict(t) for t in BUILTIN_THEMES if str(t.get("id")) not in _HIDDEN_BUILTINS] + load_custom_themes()
+    custom = load_custom_themes()
+    custom.sort(key=lambda t: float(t.get("created_at") or 0), reverse=True)
+    builtin = [dict(t) for t in BUILTIN_THEMES if str(t.get("id")) not in _HIDDEN_BUILTINS]
+    return custom + builtin
 
 
 def get_theme(theme_id: str) -> dict[str, Any] | None:

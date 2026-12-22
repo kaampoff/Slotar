@@ -309,6 +309,13 @@ class SoundpadPage(QWidget):
         title_col.addWidget(subtitle)
         header.addLayout(title_col, 1)
 
+        self._help_btn = QPushButton("Как пользоваться", host)
+        self._help_btn.setObjectName("Secondary")
+        self._help_btn.setCursor(Qt.PointingHandCursor)
+        self._help_btn.setToolTip("Пошаговая инструкция по установке и работе саундпада")
+        self._help_btn.clicked.connect(self.open_help)
+        header.addWidget(self._help_btn, 0, Qt.AlignBottom)
+
         self._settings_btn = QPushButton("Настройки", host)
         self._settings_btn.setObjectName("Secondary")
         self._settings_btn.setCursor(Qt.PointingHandCursor)
@@ -968,6 +975,15 @@ class SoundpadPage(QWidget):
 
     def open_settings(self) -> None:
         dialog = self._create_settings_dialog()
+        dialog.exec()
+
+    def _create_help_dialog(self) -> Any:
+        from ui.soundpad_help import SoundpadHelpDialog
+
+        return SoundpadHelpDialog(parent=self)
+
+    def open_help(self) -> None:
+        dialog = self._create_help_dialog()
         dialog.exec()
 
     def _selected_device(self, devices: list[Any], combo: QComboBox) -> Any:

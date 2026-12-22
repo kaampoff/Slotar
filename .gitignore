@@ -23,3 +23,7 @@ native/vbcable/
 Thumbs.db
 desktop.ini
 native/ffmpeg/
+
+# Локальные артефакты проверки
+.multitool/
+.office-verify/

@@ -481,6 +481,7 @@ TRANSLATIONS: dict[str, str] = {
     "Память ": "Memory ",
     "Память 0%": "Memory 0%",
     "Папка": "Folder",
+    "по месяцам": "by month",
     "Папка данных": "Data folder",
     "Папка ещё не создана: ": "Folder not created yet: ",
     "Папка программы": "Program folder",
