@@ -500,6 +500,23 @@ class SlxCaptureOverlay(QWidget):
         painter.setPen(pen)
         painter.drawRect(rect)
 
+    def _primary_widget_rect(self) -> QRect:
+        """Геометрия основного монитора в координатах оверлея."""
+        app = QApplication.instance()
+        screen = app.primaryScreen() if app is not None else None
+        if screen is not None:
+            try:
+                geometry = screen.geometry()
+            except Exception:
+                geometry = QRect()
+            if geometry.width() > 0 and geometry.height() > 0:
+                rect = geometry.translated(-self._virtual.topLeft()).intersected(
+                    QRect(0, 0, self.width(), self.height())
+                )
+                if rect.width() > 0 and rect.height() > 0:
+                    return rect
+        return QRect(0, 0, self.width(), self.height())
+
     def _paint_hint(self, painter: QPainter, has_selection: bool) -> None:
         if self._text_edit is not None:
             hint = tr("Введите текст и нажмите Enter · Esc — отмена")
@@ -518,7 +535,17 @@ class SlxCaptureOverlay(QWidget):
         painter.setFont(font)
         metrics = painter.fontMetrics()
         text_w = metrics.horizontalAdvance(hint) + 28
-        box = QRectF((self.width() - text_w) / 2.0, 20, text_w, metrics.height() + 14)
+        area = self._primary_widget_rect()
+        x = area.center().x() - text_w / 2.0
+        if area.width() >= text_w + 16:
+            x = max(area.left() + 8, min(area.right() + 1 - text_w - 8, x))
+        else:
+            x = max(0, x)
+        if self._toolbar.isVisible():
+            top = self._toolbar.y() + self._toolbar.height() + 10
+        else:
+            top = area.top() + 20
+        box = QRectF(x, top, text_w, metrics.height() + 14)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(20, 20, 24, 228))
         painter.drawRoundedRect(box, 10, 10)
@@ -587,19 +614,15 @@ class SlxCaptureOverlay(QWidget):
         self._toolbar.adjustSize()
         tb_w = self._toolbar.width()
         tb_h = self._toolbar.height()
-        if self._selection.isNull() or self._full_canvas:
-            x = int((self.width() - tb_w) / 2)
-            y = int(self.height() - tb_h - 16)
+        area = self._primary_widget_rect()
+        x = int(area.center().x() - tb_w / 2)
+        y = int(area.top() + 16)
+        if area.width() >= tb_w + 16:
+            x = max(area.left() + 8, min(area.right() + 1 - tb_w - 8, x))
         else:
-            wrect = self._selection_widget_rect()
-            x = int(wrect.center().x() - tb_w / 2)
-            y = int(wrect.bottom() + 10)
-            if y + tb_h > self.height() - 8:
-                y = int(wrect.top() - tb_h - 10)
-            if y < 8:
-                y = 8
-        x = max(8, min(max(8, self.width() - tb_w - 8), x))
-        y = max(8, min(max(8, self.height() - tb_h - 8), y))
+            x = max(0, x)
+        if y + tb_h > area.bottom() + 1 - 8:
+            y = max(area.top() + 8, area.bottom() + 1 - tb_h - 8)
         self._toolbar.move(x, y)
         self._toolbar.raise_()
 

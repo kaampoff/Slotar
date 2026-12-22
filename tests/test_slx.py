@@ -134,6 +134,30 @@ class SlxUiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_toolbar_is_centered_on_primary_monitor(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+
+        from ui.slx_region import SlxCaptureOverlay
+
+        class FakeScreen:
+            def geometry(self):
+                return QRect(0, 0, 800, 600)
+
+        image = QImage(1600, 600, QImage.Format_ARGB32)
+        image.fill(QColor(30, 40, 60))
+        with mock.patch.object(QApplication, "primaryScreen", return_value=FakeScreen()):
+            overlay = SlxCaptureOverlay(image, QRect(-800, 0, 1600, 600))
+            self.addCleanup(overlay.cancel)
+            self.assertEqual(overlay._primary_widget_rect(), QRect(800, 0, 800, 600))
+            toolbar = overlay._toolbar
+            center_x = toolbar.x() + toolbar.width() / 2
+            self.assertGreaterEqual(toolbar.x(), 800)
+            self.assertLessEqual(toolbar.x() + toolbar.width(), 1600)
+            self.assertAlmostEqual(center_x, 1200, delta=2)
+            self.assertLess(toolbar.y(), 50)
+
     def test_toolbar_icons_only_and_region_finishes_immediately(self):
         from PySide6.QtCore import QPoint, QPointF, QRect, QSize
         from PySide6.QtGui import QColor, QImage
@@ -232,7 +256,7 @@ class SlxUiTests(unittest.TestCase):
         bright_rows = [
             y
             for y in range(35, 46)
-            if pix.pixelColor(240, y).lightness() > 210
+            if pix.pixelColor(100, y).lightness() > 210
         ]
         self.assertLessEqual(len(bright_rows), 2)
         overlay._cursor_inside = False
