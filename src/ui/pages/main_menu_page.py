@@ -75,6 +75,7 @@ class SectionCard(QWidget):
             "success": "#3ddc97",
             "danger": "#9b7bff",
             "muted": "#4da3ff",
+            "cyan": "#22d3ee",
         }
         return QColor(palette.get(self._accent_key, "#ff3b6b"))
 
@@ -392,21 +393,25 @@ class MainMenuPage(QWidget):
             ("monitoring", "Мониторинг", "cpu", "success"),
             ("customization", "Кастомизация", "palette", "danger"),
             ("settings", "Настройки", "settings", "muted"),
-            ("internet", "Интернет", "globe", "muted"),
+            ("internet", "Интернет", "globe", "cyan"),
         ]
-        for index, (key, card_title, icon_name, accent_key) in enumerate(cards):
+        # «Интернет» — отдельная строка между двумя тройками карточек, по центру.
+        positions = {
+            "applications": (0, 0),
+            "presets": (0, 1),
+            "hub": (0, 2),
+            "internet": (1, 1),
+            "monitoring": (2, 0),
+            "customization": (2, 1),
+            "settings": (2, 2),
+        }
+        for key, card_title, icon_name, accent_key in cards:
             card = SectionCard(key, card_title, icon_name, accent_key, host)
             card.clicked.connect(self.navigate_requested.emit)
-            if index == 6:
-                # 7-я карточка — широкая плашка на всю строку сетки 3×N.
-                card.setMinimumHeight(168)
-                grid.addWidget(card, 2, 0, 1, 3)
-                grid.setRowStretch(2, 1)
-            else:
-                grid.addWidget(card, index // 3, index % 3)
-                grid.setColumnStretch(index % 3, 1)
-                if index % 3 == 0:
-                    grid.setRowStretch(index // 3, 1)
+            row, column = positions[key]
+            grid.addWidget(card, row, column)
+            grid.setColumnStretch(column, 1)
+            grid.setRowStretch(row, 1)
             self._cards.append(card)
 
         side = QVBoxLayout()

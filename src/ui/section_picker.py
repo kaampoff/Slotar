@@ -84,7 +84,7 @@ class SectionPickerOverlay(QWidget):
             ("hub", "ХАБ", "library", "warning"),
             ("monitoring", "Мониторинг", "cpu", "success"),
             ("customization", "Кастомизация", "palette", "danger"),
-            ("internet", "Интернет", "globe", "muted"),
+            ("internet", "Интернет", "globe", "cyan"),
             ("settings", "Настройки", "settings", "muted"),
         ]
         for index, (key, card_title, icon_name, accent_key) in enumerate(defs):
