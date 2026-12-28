@@ -6,6 +6,7 @@
   3. Собирает Slotar.exe и установщик SlotarSetup.exe.
   4. Считает SHA-256 установщика и добавляет его в описание релиза (нужно для автообновления).
   5. Делает коммит, пуш, тег, создаёт (или обновляет) GitHub Release с вложением SlotarSetup.exe.
+  6. Обновляет fallback-версию, дату и размер установщика в index.html сайта (локально или через gh api).
 
 Использование:
     release.bat                - выпустить патч-обновление (1.0.0 → 1.0.1)
@@ -15,6 +16,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -22,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +36,12 @@ INSTALLER = ROOT / "installer" / "Output" / "SlotarSetup.exe"
 APP_NAME = "Slotar"
 
 NOTES_PLACEHOLDER_MARKERS = ("<!-- notes -->",)
+SITE_REPO = "slotarapp/slotarapp.github.io"
+SITE_BRANCH = "main"
+SITE_FALLBACK_RE = re.compile(
+    r'(<([a-zA-Z0-9]+)\b[^>]*\bdata-slotar-([a-z-]+)\b[^>]*>)(.*?)(</\2>)',
+    re.DOTALL,
+)
 
 
 class ReleaseError(RuntimeError):
@@ -46,7 +55,14 @@ def log(message: str) -> None:
         print(message.encode("ascii", errors="replace").decode("ascii"), flush=True)
 
 
-def run(cmd: list[str], check: bool = True, capture: bool = False, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def run(
+    cmd: list[str],
+    check: bool = True,
+    capture: bool = False,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess:
     full_env = None
     if env:
         import os
@@ -62,6 +78,7 @@ def run(cmd: list[str], check: bool = True, capture: bool = False, cwd: Path | N
         text=True,
         encoding="utf-8" if capture else None,
         errors="replace" if capture else None,
+        input=input_text,
         env=full_env,
     )
     if check and result.returncode != 0:
@@ -170,6 +187,161 @@ def remote_release_exists(gh: str, slug: str, tag: str) -> bool:
 def local_tag_exists(git: str, tag: str) -> bool:
     code, _ = run_capture([git, "rev-parse", "-q", "--verify", f"refs/tags/{tag}"])
     return code == 0
+
+
+# ---------------------------------------------------------------------------
+# Fallback-значения на сайте Slotar
+# ---------------------------------------------------------------------------
+def build_site_values(version: str, size_bytes: int, published_at: datetime | None = None) -> dict[str, str]:
+    published = published_at or datetime.now()
+    size_mb = f"{int(size_bytes) / (1024 * 1024):.1f}".replace(".", ",") + " МБ"
+    size_bytes_text = f"{int(size_bytes):,}".replace(",", " ")
+    months = ("янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек.")
+    date_text = f"{published.day} {months[published.month - 1]} {published.year}"
+    return {
+        "version": str(version).strip().lstrip("vV"),
+        "size": size_mb,
+        "size-bytes": size_bytes_text,
+        "date": date_text,
+    }
+
+
+def replace_site_fallbacks(text: str, values: dict[str, str]) -> str:
+    def repl(match: re.Match[str]) -> str:
+        value = values.get(match.group(3))
+        if value is None:
+            return match.group(0)
+        return match.group(1) + value + match.group(5)
+
+    return SITE_FALLBACK_RE.sub(repl, text)
+
+
+def find_site_repo() -> Path | None:
+    import os
+
+    candidates: list[Path] = []
+    env_dir = os.environ.get("SLOTAR_SITE_DIR")
+    if env_dir:
+        candidates.append(Path(env_dir))
+    for name in ("slotarapp-site", "slotarapp.github.io", "slotarapp"):
+        candidates.append(ROOT.parent / name)
+    seen: set[Path] = set()
+    for candidate in candidates:
+        try:
+            key = candidate.resolve()
+        except OSError:
+            key = candidate
+        if key in seen:
+            continue
+        seen.add(key)
+        if (candidate / ".git").exists() and (candidate / "index.html").exists():
+            return candidate
+    return None
+
+
+def update_site_html_files(site_dir: Path, values: dict[str, str]) -> list[Path]:
+    changed: list[Path] = []
+    for path in sorted(site_dir.glob("*.html")):
+        try:
+            with path.open("r", encoding="utf-8", newline="") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        updated = replace_site_fallbacks(text, values)
+        if updated == text:
+            continue
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            handle.write(updated)
+        changed.append(path)
+    return changed
+
+
+def update_site_fallback_local(git: str, site_dir: Path, values: dict[str, str], version: str) -> bool:
+    changed = update_site_html_files(site_dir, values)
+    if not changed:
+        log("Fallback на сайте уже актуален - изменения не нужны.")
+        return True
+    names = [path.name for path in changed]
+    log("Обновлены fallback-значения на сайте: " + ", ".join(names))
+    run([git, "-C", str(site_dir), "add", "--", *names], cwd=site_dir)
+    commit = run(
+        [git, "-C", str(site_dir), "commit", "-m", f"site: update fallback for {APP_NAME} {version}"],
+        check=False,
+        cwd=site_dir,
+    )
+    if commit.returncode != 0:
+        log("Не удалось закоммитить изменения сайта.")
+        return False
+    push = run([git, "-C", str(site_dir), "push", "origin", "HEAD"], check=False, cwd=site_dir)
+    if push.returncode != 0:
+        log("Не удалось запушить изменения сайта.")
+        return False
+    return True
+
+
+def gh_api_json(gh: str, args: list[str]) -> Any:
+    result = run([gh, "api", *args], check=False, capture=True)
+    if result.returncode != 0:
+        return None
+    try:
+        return json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        return None
+
+
+def update_site_fallback_remote(gh: str, values: dict[str, str], version: str) -> bool:
+    meta = gh_api_json(gh, [f"repos/{SITE_REPO}/contents/index.html"])
+    if not isinstance(meta, dict) or not meta.get("content"):
+        log("Не удалось прочитать index.html сайта через GitHub API.")
+        return False
+    try:
+        raw = base64.b64decode(meta["content"]).decode("utf-8")
+    except Exception:
+        log("Не удалось декодировать index.html сайта.")
+        return False
+    updated = replace_site_fallbacks(raw, values)
+    if updated == raw:
+        log("Fallback в index.html на GitHub уже актуален.")
+        return True
+    payload: dict[str, Any] = {
+        "message": f"site: update fallback for {APP_NAME} {version}",
+        "content": base64.b64encode(updated.encode("utf-8")).decode("ascii"),
+        "branch": str(meta.get("branch") or SITE_BRANCH) or SITE_BRANCH,
+    }
+    if meta.get("sha"):
+        payload["sha"] = meta["sha"]
+    result = run(
+        [gh, "api", "--method", "PUT", f"repos/{SITE_REPO}/contents/index.html", "--input", "-"],
+        check=False,
+        capture=True,
+        input_text=json.dumps(payload, ensure_ascii=False),
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        log("Не удалось обновить index.html на GitHub: " + detail)
+        return False
+    log("Fallback в index.html на GitHub обновлён.")
+    return True
+
+
+def update_site_fallback(gh: str, git: str, version: str, installer_path: Path) -> None:
+    try:
+        if not installer_path.exists():
+            log("Установщик не найден - fallback сайта не обновлён.")
+            return
+        values = build_site_values(version, installer_path.stat().st_size, datetime.now())
+        site_dir = find_site_repo()
+        if site_dir is not None:
+            log(f"Обновляю fallback на локальном сайте: {site_dir}")
+            if update_site_fallback_local(git, site_dir, values, version):
+                return
+            log("Локальное обновление сайта не удалось - пробую через GitHub API.")
+        else:
+            log("Локальный репозиторий сайта не найден - обновляю index.html через GitHub API.")
+        if not update_site_fallback_remote(gh, values, version):
+            log("ВНИМАНИЕ: не удалось обновить запасную версию на сайте.")
+    except Exception as exc:
+        log(f"ВНИМАНИЕ: ошибка обновления запасной версии на сайте: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -348,7 +520,7 @@ def release() -> int:
     log(f"Версия: {current} → {new_version} (тег {tag})")
     write_version_file(new_version)
 
-    log("=== Шаг 1/4: сборка приложения и установщика ===")
+    log("=== Шаг 1/5: сборка приложения и установщика ===")
     if INSTALLER.exists():
         try:
             INSTALLER.unlink()
@@ -370,7 +542,7 @@ def release() -> int:
         log("Заметки релиза:\n" + notes)
         return 0
 
-    log("=== Шаг 2/4: git-коммит, пуш и тег ===")
+    log("=== Шаг 2/5: git-коммит, пуш и тег ===")
     state = load_state()
     branch = current_branch(git)
     run([git, "add", "-A"])
@@ -394,7 +566,7 @@ def release() -> int:
         run([git, "tag", "-a", tag, "-m", f"{APP_NAME} {new_version}"])
         push_with_retry(git, gh, ["push", "origin", f"refs/tags/{tag}"])
 
-    log("=== Шаг 3/4: публикация GitHub Release ===")
+    log("=== Шаг 3/5: публикация GitHub Release ===")
     body = f"{notes.rstrip()}\n\n---\nSHA256: {digest}\n"
     notes_path = ROOT / "build" / f"release_notes_{tag}.md"
     notes_path.parent.mkdir(parents=True, exist_ok=True)
@@ -415,7 +587,10 @@ def release() -> int:
             ]
         )
 
-    log("=== Шаг 4/4: готово ===")
+    log("=== Шаг 4/5: обновление fallback на сайте ===")
+    update_site_fallback(gh, git, new_version, INSTALLER)
+
+    log("=== Шаг 5/5: готово ===")
     state.update(
         {
             "last_tag": tag,
