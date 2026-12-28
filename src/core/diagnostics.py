@@ -88,6 +88,16 @@ def _config_summary(config: Any) -> str:
         lines.append(f"Тема: {settings.get('theme')}")
         lines.append(f"Мягкое закрытие: {settings.get('soft_close')}")
         lines.append(f"Сворачивать в трей: {settings.get('minimize_to_tray')}")
+        internet = settings.get("internet")
+        if isinstance(internet, dict):
+            proxy = internet.get("tgwsproxy") if isinstance(internet.get("tgwsproxy"), dict) else {}
+            lines.append(
+                "Интернет: "
+                f"zapret_autostart={bool(internet.get('zapret_autostart', True))} | "
+                f"recheck_days={internet.get('zapret_recheck_days', 7)} | "
+                f"tgwsproxy_autostart={bool(internet.get('tgwsproxy_autostart', False))} | "
+                f"tgwsproxy={proxy.get('host', '127.0.0.1')}:{proxy.get('port', 1443)}"
+            )
     except Exception as exc:
         lines.append(f"Ошибка чтения конфига: {exc}")
     return "\n".join(lines)

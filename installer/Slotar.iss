@@ -80,6 +80,8 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait runascurrentuser; Check: IsUpda
 
 [UninstallRun]
 Filename: "schtasks.exe"; Parameters: "/Delete /TN ""Slotar Autostart"" /F"; Flags: runhidden; RunOnceId: "DeleteSlotarAutostart"
+; Завершаем только собственный winws.exe из папки Slotar (чужие/служба zapret не трогаются).
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-Process winws -ErrorAction SilentlyContinue | Where-Object Path -eq '{app}\native\zapret\bin\winws.exe' | Stop-Process -Force -ErrorAction SilentlyContinue"""; Flags: runhidden; RunOnceId: "StopSlotarZapretWinws"
 
 [Code]
 function IsUpdateRestart(): Boolean;

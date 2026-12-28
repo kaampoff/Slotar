@@ -16,6 +16,7 @@ installer/Output/
 *.log
 apo-local/
 native/vbcable/
+native/zapret/
 
 # IDE / OS
 .idea/

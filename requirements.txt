@@ -7,3 +7,6 @@ numpy>=1.26
 sounddevice>=0.5
 soundfile>=0.12
 pycaw>=20240224
+httpx[http2]==0.28.1
+cryptography>=46
+certifi

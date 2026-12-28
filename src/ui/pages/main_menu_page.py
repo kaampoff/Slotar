@@ -120,7 +120,8 @@ class SectionCard(QWidget):
         background.setColorAt(1.0, panel)
         painter.fillPath(path, background)
 
-        center = QPointF(width / 2.0, height * 0.40)
+        wide = width >= height * 2.2
+        center = QPointF(height * 0.5, height * 0.5) if wide else QPointF(width / 2.0, height * 0.40)
         glow = QRadialGradient(center, max(width, height) * 0.62)
         glow_inner = QColor(accent)
         glow_inner.setAlpha(108 if self._hovered else 68)
@@ -130,7 +131,7 @@ class SectionCard(QWidget):
         glow.setColorAt(1.0, glow_outer)
         painter.fillPath(path, glow)
 
-        radius = min(42.0, width * 0.17)
+        radius = min(44.0, height * 0.26) if wide else min(42.0, width * 0.17)
         circle = QRectF(center.x() - radius, center.y() - radius, radius * 2.0, radius * 2.0)
         circle_fill = QColor(accent)
         circle_fill.setAlpha(44 if self._hovered else 34)
@@ -176,11 +177,16 @@ class SectionCard(QWidget):
         fonts = init_fonts()
         font = QFont(fonts.get("display") or fonts.get("text") or "Segoe UI")
         font.setBold(True)
-        font.setPixelSize(19 if width >= 260.0 else 16)
+        font.setPixelSize(22 if wide else (19 if width >= 260.0 else 16))
         painter.setFont(font)
         painter.setPen(text)
-        title_rect = QRectF(14.0, height - 52.0, width - 28.0, 32.0)
-        painter.drawText(title_rect, int(Qt.AlignHCenter | Qt.AlignVCenter), tr(self._title))
+        if wide:
+            text_left = center.x() + radius + 28.0
+            title_rect = QRectF(text_left, 0.0, max(10.0, width - text_left - 64.0), height)
+            painter.drawText(title_rect, int(Qt.AlignVCenter | Qt.AlignLeft), tr(self._title))
+        else:
+            title_rect = QRectF(14.0, height - 52.0, width - 28.0, 32.0)
+            painter.drawText(title_rect, int(Qt.AlignHCenter | Qt.AlignVCenter), tr(self._title))
         painter.end()
 
 
@@ -386,14 +392,21 @@ class MainMenuPage(QWidget):
             ("monitoring", "Мониторинг", "cpu", "success"),
             ("customization", "Кастомизация", "palette", "danger"),
             ("settings", "Настройки", "settings", "muted"),
+            ("internet", "Интернет", "globe", "muted"),
         ]
         for index, (key, card_title, icon_name, accent_key) in enumerate(cards):
             card = SectionCard(key, card_title, icon_name, accent_key, host)
             card.clicked.connect(self.navigate_requested.emit)
-            grid.addWidget(card, index // 3, index % 3)
-            grid.setColumnStretch(index % 3, 1)
-            if index % 3 == 0:
-                grid.setRowStretch(index // 3, 1)
+            if index == 6:
+                # 7-я карточка — широкая плашка на всю строку сетки 3×N.
+                card.setMinimumHeight(168)
+                grid.addWidget(card, 2, 0, 1, 3)
+                grid.setRowStretch(2, 1)
+            else:
+                grid.addWidget(card, index // 3, index % 3)
+                grid.setColumnStretch(index % 3, 1)
+                if index % 3 == 0:
+                    grid.setRowStretch(index // 3, 1)
             self._cards.append(card)
 
         side = QVBoxLayout()

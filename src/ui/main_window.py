@@ -54,6 +54,7 @@ from ui.pages.applications_page import ApplicationsPage, HubPage
 from ui.pages.autoclicker_page import AutoclickerPage
 from ui.pages.customization_page import CustomizationPage
 from ui.pages.home_page import HomePage
+from ui.pages.internet_page import InternetPage
 from ui.pages.library_page import LibraryPage, guess_category
 from ui.pages.main_menu_page import MainMenuPage
 from ui.pages.monitoring_page import MonitoringPage
@@ -183,8 +184,9 @@ class MainWindow(QMainWindow):
             "autoclicker": "Автокликер",
             "soundpad": "Саундпад",
             "slx": "SlX",
+            "internet": "Интернет",
         }
-        self._page_keys = list(PAGE_IDS) + ["autoclicker", "soundpad", "slx"]
+        self._page_keys = list(PAGE_IDS) + ["autoclicker", "soundpad", "slx", "internet"]
         self._page_index = {key: index for index, key in enumerate(self._page_keys)}
         self._open_tabs: list[str] = []
         self._active_tab_key = ""
@@ -268,6 +270,7 @@ class MainWindow(QMainWindow):
         self.autoclicker_page = AutoclickerPage(self.config)
         self.soundpad_page = SoundpadPage(self.config)
         self.slx_page = SlxPage(self.config)
+        self.internet_page = InternetPage(self.config)
         self.applications_page = ApplicationsPage()
         self.scenarios_page = ScenariosPage(self.config)
         self.monitoring_page = MonitoringPage(self.config)
@@ -288,6 +291,7 @@ class MainWindow(QMainWindow):
             self.autoclicker_page,
             self.soundpad_page,
             self.slx_page,
+            self.internet_page,
         ]
         for page in self._pages:
             self._stack.addWidget(page)
@@ -393,6 +397,7 @@ class MainWindow(QMainWindow):
         self.autoclicker_page.open_settings_requested.connect(self._open_settings)
         self.soundpad_page.notify.connect(self.show_toast)
         self.slx_page.notify.connect(self.show_toast)
+        self.internet_page.notify.connect(self.show_toast)
         self.scenario_hotkey_triggered.connect(self._run_scenario)
 
         self.app_op_finished.connect(self._on_app_op_finished)
@@ -834,6 +839,7 @@ class MainWindow(QMainWindow):
         try:
             self.soundpad_page.shutdown()
             self.slx_page.shutdown()
+            self.internet_page.shutdown()
         except Exception:
             pass
         self._save_geometry()
@@ -903,6 +909,7 @@ class MainWindow(QMainWindow):
         self.autoclicker_page.reload_from_config()
         self.soundpad_page.reload_from_config()
         self.slx_page.reload_from_config()
+        self.internet_page.reload_from_config()
         self._apply_scenario_hotkeys()
         self._tick()
 
@@ -1683,6 +1690,7 @@ class MainWindow(QMainWindow):
         if self._autostart_started:
             return
         self._autostart_started = True
+        self.internet_page.apply_autostart()
         apps = [dict(a) for a in self.config.apps() if a.get("autostart")]
         scenarios = [
             dict(s) for s in self.config.scenarios() if s.get("autostart") and s.get("actions")
@@ -1968,6 +1976,7 @@ class MainWindow(QMainWindow):
             try:
                 self.soundpad_page.shutdown()
                 self.slx_page.shutdown()
+                self.internet_page.shutdown()
             except Exception:
                 pass
             self._save_geometry()
@@ -1990,6 +1999,7 @@ class MainWindow(QMainWindow):
         try:
             self.soundpad_page.shutdown()
             self.slx_page.shutdown()
+            self.internet_page.shutdown()
         except Exception:
             pass
         event.accept()
@@ -2000,6 +2010,7 @@ class MainWindow(QMainWindow):
         try:
             self.soundpad_page.shutdown()
             self.slx_page.shutdown()
+            self.internet_page.shutdown()
         except Exception:
             pass
         self._save_geometry()
@@ -2031,6 +2042,8 @@ class MainWindow(QMainWindow):
             else:
                 self.show()
             QTimer.singleShot(0, self._sync_maximized)
+        # Встроенные сетевые инструменты (zapret/TgWsProxy) поднимаются при любом старте Slotar.
+        QTimer.singleShot(600, self.internet_page.apply_autostart)
         self._cleanup_update_files()
         QTimer.singleShot(15000, self._cleanup_update_files)
         QTimer.singleShot(60000, self._cleanup_update_files)
