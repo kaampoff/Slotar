@@ -91,6 +91,16 @@ def _slx_tool_icon(kind: str, color: str = "#f2f2f5", size: int = 18) -> QIcon:
         path.closeSubpath()
         painter.drawPath(path)
         painter.drawLine(QPointF(10.2, 4.7), QPointF(13.3, 7.8))
+    elif kind == "region":
+        # Уголки рамки выделения области.
+        for start, corner, end in (
+            ((3.0, 8.0), (3.0, 3.0), (8.0, 3.0)),
+            ((10.0, 3.0), (15.0, 3.0), (15.0, 8.0)),
+            ((15.0, 10.0), (15.0, 15.0), (10.0, 15.0)),
+            ((8.0, 15.0), (3.0, 15.0), (3.0, 10.0)),
+        ):
+            painter.drawLine(QPointF(*start), QPointF(*corner))
+            painter.drawLine(QPointF(*corner), QPointF(*end))
     elif kind == "undo":
         path = QPainterPath()
         path.moveTo(6.2, 5.2)
@@ -202,6 +212,9 @@ class SlxCaptureOverlay(QWidget):
         layout = QHBoxLayout(toolbar)
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(4)
+        self._region_btn = self._icon_button(toolbar, "region", tr("Выбрать зону скриншота заново"))
+        self._region_btn.clicked.connect(self.start_region_selection)
+        layout.addWidget(self._region_btn)
         buttons: dict[str, QPushButton] = {}
         for key, title, tip in TOOLS:
             button = self._icon_button(toolbar, key, f"{tr(title)}: {tr(tip)}")
@@ -896,6 +909,38 @@ class SlxCaptureOverlay(QWidget):
         self._full_canvas = True
         self._position_toolbar()
         self.update()
+
+    def start_region_selection(self) -> None:
+        """Вернуть выбор зоны, сохранив уже нанесённые пометки на их местах."""
+        if self._finished:
+            return
+        if self._text_edit is not None:
+            self._commit_text()
+        result = self._result
+        selection = QRect(self._selection)
+        if result is not None and not result.isNull() and not selection.isNull():
+            canvas = self._image.copy().convertToFormat(QImage.Format_ARGB32)
+            painter = QPainter(canvas)
+            painter.drawImage(selection, result)
+            painter.end()
+            self._image = canvas
+        self._selection = QRect()
+        self._result = None
+        self._undo.clear()
+        self._tool = "none"
+        self._drag_kind = None
+        self._drag_start_widget = QPointF()
+        self._drag_current_widget = QPointF()
+        self._pen_points = []
+        self._pen_last_result = None
+        self._full_canvas = False
+        self.setCursor(Qt.CrossCursor)
+        self._toolbar.show()
+        self._sync_toolbar()
+        self._position_toolbar()
+        self.update()
+        self.activateWindow()
+        self.setFocus(Qt.ActiveWindowFocusReason)
 
     # ---------- события ----------
     def showEvent(self, event) -> None:  # noqa: N802

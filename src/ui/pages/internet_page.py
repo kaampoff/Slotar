@@ -48,6 +48,7 @@ def _mono_font(pixel_size: int = 12) -> QFont:
 
 class InternetPage(QWidget):
     notify = Signal(str, str, int)
+    state_changed = Signal()
     _proxy_done = Signal(str, bool, str)
     _zapret_done = Signal(str, bool, str)
     _test_progress = Signal(object)
@@ -70,6 +71,7 @@ class InternetPage(QWidget):
         self._auto_test_started = False
         self._proxy_cfg: dict[str, Any] = {}
         self._zapret_available = False
+        self._last_tool_state: tuple[Any, ...] | None = None
 
         self._build_ui()
         self._proxy_done.connect(self._on_proxy_done)
@@ -482,6 +484,68 @@ class InternetPage(QWidget):
     def _notify(self, text: str, kind: str = "info", timeout_ms: int = 3200) -> None:
         self.notify.emit(str(text), str(kind), int(timeout_ms))
 
+    def tool_status(self) -> dict[str, dict[str, Any]]:
+        """Краткое состояние инструментов для кнопок на главном экране."""
+        testing = self._is_testing()
+        zapret_running = self._zapret.is_running()
+        proxy_running = self._proxy.is_running()
+        if testing:
+            zapret_busy_label = tr("Проверка…")
+        elif self._lists_busy:
+            zapret_busy_label = tr("Обновление…")
+        elif zapret_running:
+            zapret_busy_label = tr("Остановка…")
+        else:
+            zapret_busy_label = tr("Запуск…")
+        return {
+            "zapret": {
+                "running": bool(zapret_running) and not testing,
+                "busy": bool(self._zapret_busy or self._lists_busy or testing),
+                "available": bool(
+                    self._zapret_available and not self._closed and not testing and not self._lists_busy
+                ),
+                "busy_label": zapret_busy_label,
+            },
+            "proxy": {
+                "running": bool(proxy_running),
+                "busy": bool(self._proxy_busy),
+                "available": bool(not self._closed),
+                "busy_label": tr("Остановка…") if proxy_running else tr("Запуск…"),
+            },
+        }
+
+    def toggle_tool(self, tool: str) -> None:
+        """Включить/выключить zapret или TgWsProxy по нажатию на главном экране."""
+        key = str(tool or "").strip().lower()
+        if key == "zapret":
+            if self._closed or self._zapret_busy or self._lists_busy or self._is_testing():
+                self._refresh_states()
+                return
+            if self._zapret.is_running():
+                self._stop_zapret(quiet=False)
+            else:
+                self._start_zapret(quiet=False)
+        elif key == "proxy":
+            if self._closed or self._proxy_busy:
+                self._refresh_states()
+                return
+            if self._proxy.is_running():
+                self._stop_proxy(quiet=False)
+            else:
+                self._start_proxy(quiet=False)
+        self._emit_tool_state()
+
+    def _emit_tool_state(self) -> None:
+        status = self.tool_status()
+        signature = tuple(
+            (name, item["running"], item["busy"], item["available"], item["busy_label"])
+            for name, item in status.items()
+        )
+        if signature == self._last_tool_state:
+            return
+        self._last_tool_state = signature
+        self.state_changed.emit()
+
     # ==================================================================
     # TgWsProxy: действия
     # ==================================================================
@@ -545,6 +609,7 @@ class InternetPage(QWidget):
         self._proxy_pill.setText(tr("Запуск…"))
         self._proxy_pill.set_tone("busy")
         self._set_proxy_status("")
+        self._emit_tool_state()
         cfg = dict(self._proxy_cfg)
         act = action or ("auto-start" if quiet else "start")
 
@@ -566,6 +631,7 @@ class InternetPage(QWidget):
         self._proxy_switch.setEnabled(False)
         self._proxy_pill.setText(tr("Остановка…"))
         self._proxy_pill.set_tone("busy")
+        self._emit_tool_state()
         act = action or ("auto-stop" if quiet else "stop")
 
         def worker() -> None:
@@ -633,6 +699,7 @@ class InternetPage(QWidget):
         self._proxy_pill.setText(tr("Перезапуск…"))
         self._proxy_pill.set_tone("busy")
         self._set_proxy_status("")
+        self._emit_tool_state()
         cfg = dict(self._proxy_cfg)
 
         def worker() -> None:
@@ -689,6 +756,7 @@ class InternetPage(QWidget):
         self._zapret_pill.setText(tr("Запуск…"))
         self._zapret_pill.set_tone("busy")
         self._set_zapret_status("")
+        self._emit_tool_state()
         act = "auto-start" if quiet else "start"
 
         def worker() -> None:
@@ -707,6 +775,7 @@ class InternetPage(QWidget):
         if not self._zapret.is_testing():
             self._zapret_pill.setText(tr("Остановка…"))
             self._zapret_pill.set_tone("busy")
+        self._emit_tool_state()
         act = action or ("auto-stop" if quiet else "stop")
 
         def worker() -> None:
@@ -1013,6 +1082,7 @@ class InternetPage(QWidget):
     def _refresh_states(self) -> None:
         self._refresh_proxy_state()
         self._refresh_zapret_state()
+        self._emit_tool_state()
 
     def _update_strategy_label(self) -> None:
         if self._is_testing():

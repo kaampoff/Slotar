@@ -352,6 +352,7 @@ class MainWindow(QMainWindow):
         self.main_menu_page.run_scenario_requested.connect(self._run_scenario)
         self.main_menu_page.stop_scenario_requested.connect(self._stop_scenario)
         self.main_menu_page.toggle_app_requested.connect(self._on_toggle_app)
+        self.main_menu_page.internet_toggle_requested.connect(self._on_main_menu_internet_toggle)
         self.main_menu_page.update_install_requested.connect(self._on_update_install)
         self.main_menu_page.update_dismiss_requested.connect(self._on_update_dismiss)
 
@@ -398,6 +399,7 @@ class MainWindow(QMainWindow):
         self.soundpad_page.notify.connect(self.show_toast)
         self.slx_page.notify.connect(self.show_toast)
         self.internet_page.notify.connect(self.show_toast)
+        self.internet_page.state_changed.connect(self._refresh_main_menu)
         self.scenario_hotkey_triggered.connect(self._run_scenario)
 
         self.app_op_finished.connect(self._on_app_op_finished)
@@ -547,6 +549,10 @@ class MainWindow(QMainWindow):
             self.hub_page.show_home()
         else:
             self._open_page_by_key(key)
+
+    def _on_main_menu_internet_toggle(self, tool: str) -> None:
+        self.internet_page.toggle_tool(tool)
+        self._refresh_main_menu()
 
     def _select_tab(self, key: str) -> None:
         if key in self._open_tabs and key != self._active_tab_key:
@@ -995,6 +1001,7 @@ class MainWindow(QMainWindow):
             else:
                 scenario_states[sid] = "idle"
         self.main_menu_page.refresh(scenarios, scenario_states, apps, app_launches, self._states)
+        self.main_menu_page.set_internet_state(self.internet_page.tool_status())
 
     # ======================================================================
     # Приложения: добавление, изменение, удаление, ВКЛ/ВЫКЛ

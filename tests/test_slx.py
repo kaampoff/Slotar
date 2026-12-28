@@ -224,6 +224,46 @@ class SlxUiTests(unittest.TestCase):
         self.assertEqual(len(finished), 1)
         self.assertEqual(finished[0].size(), QSize(300, 200))
 
+    def test_region_button_preserves_drawn_arrow_when_selecting_zone(self):
+        from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize
+        from PySide6.QtGui import QColor, QImage
+
+        from ui.slx_region import SlxCaptureOverlay
+
+        image = QImage(300, 200, QImage.Format_ARGB32)
+        image.fill(QColor(20, 30, 60))
+        overlay = SlxCaptureOverlay(image, QRect(0, 0, 300, 200), initial_color="#00ff00")
+        self.addCleanup(overlay.cancel)
+        self.assertFalse(overlay._region_btn.icon().isNull())
+        self.assertTrue(overlay._region_btn.toolTip())
+        overlay.set_tool("arrow")
+        self.assertTrue(overlay._full_canvas)
+        overlay._drag_start_widget = QPointF(40, 50)
+        overlay._drag_current_widget = QPointF(140, 50)
+        overlay._apply_shape("arrow", QRectF(40, 50, 100, 1))
+        arrow_before = overlay._result.pixelColor(90, 50)
+        self.assertGreater(arrow_before.green(), arrow_before.blue())
+
+        finished = []
+        overlay.finished.connect(finished.append)
+        overlay._region_btn.click()
+        self.assertTrue(overlay._selection.isNull())
+        self.assertIsNone(overlay._result)
+        self.assertEqual(overlay.current_tool, "none")
+        self.assertFalse(overlay._full_canvas)
+        self.assertFalse(overlay._finished)
+        baked = overlay._image.pixelColor(90, 50)
+        self.assertGreater(baked.green(), baked.blue())
+
+        overlay._drag_kind = "select"
+        overlay._drag_start_widget = QPointF(30, 30)
+        overlay._finish_drag(QPointF(overlay.mapToGlobal(QPoint(130, 90))))
+        self.assertEqual(len(finished), 1)
+        shot = finished[0]
+        self.assertEqual(shot.size(), QSize(100, 60))
+        arrow_after = shot.pixelColor(60, 20)
+        self.assertGreater(arrow_after.green(), arrow_after.blue())
+
     def test_selection_overlay_has_thin_border_info_box_and_magnifier(self):
         from PySide6.QtGui import QColor, QImage, QPainter
         from PySide6.QtCore import QPoint, QPointF, QRect, Qt

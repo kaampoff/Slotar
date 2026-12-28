@@ -121,7 +121,7 @@ class SectionCard(QWidget):
         background.setColorAt(1.0, panel)
         painter.fillPath(path, background)
 
-        wide = width >= height * 2.2
+        wide = width >= height * 4.5
         center = QPointF(height * 0.5, height * 0.5) if wide else QPointF(width / 2.0, height * 0.40)
         glow = QRadialGradient(center, max(width, height) * 0.62)
         glow_inner = QColor(accent)
@@ -260,6 +260,7 @@ class MainMenuPage(QWidget):
     run_scenario_requested = Signal(str)
     stop_scenario_requested = Signal(str)
     toggle_app_requested = Signal(str)
+    internet_toggle_requested = Signal(str)
     update_install_requested = Signal()
     update_dismiss_requested = Signal()
 
@@ -395,23 +396,25 @@ class MainMenuPage(QWidget):
             ("settings", "Настройки", "settings", "muted"),
             ("internet", "Интернет", "globe", "cyan"),
         ]
-        # «Интернет» — отдельная строка между двумя тройками карточек, по центру.
+        # Сетка 2–3–2 без пустых ячеек: «Интернет» по центру среднего ряда.
         positions = {
-            "applications": (0, 0),
-            "presets": (0, 1),
-            "hub": (0, 2),
-            "internet": (1, 1),
-            "monitoring": (2, 0),
-            "customization": (2, 1),
-            "settings": (2, 2),
+            "applications": (0, 0, 1, 3),
+            "presets": (0, 3, 1, 3),
+            "hub": (1, 0, 1, 2),
+            "internet": (1, 2, 1, 2),
+            "monitoring": (1, 4, 1, 2),
+            "customization": (2, 0, 1, 3),
+            "settings": (2, 3, 1, 3),
         }
+        for column in range(6):
+            grid.setColumnStretch(column, 1)
+        for row in range(3):
+            grid.setRowStretch(row, 1)
         for key, card_title, icon_name, accent_key in cards:
             card = SectionCard(key, card_title, icon_name, accent_key, host)
             card.clicked.connect(self.navigate_requested.emit)
-            row, column = positions[key]
-            grid.addWidget(card, row, column)
-            grid.setColumnStretch(column, 1)
-            grid.setRowStretch(row, 1)
+            row, column, row_span, column_span = positions[key]
+            grid.addWidget(card, row, column, row_span, column_span)
             self._cards.append(card)
 
         side = QVBoxLayout()
@@ -445,6 +448,7 @@ class MainMenuPage(QWidget):
         preset_layout.addWidget(self._scenarios_empty)
         preset_layout.addStretch(1)
         side_col.addWidget(preset_panel, 1)
+        side_col.addWidget(self._build_internet_panel(side_host))
 
         popular_panel = QFrame(side_host)
         popular_panel.setObjectName("Card")
@@ -464,6 +468,87 @@ class MainMenuPage(QWidget):
         popular_layout.addWidget(self._popular_empty)
         popular_layout.addStretch(1)
         side_col.addWidget(popular_panel, 1)
+
+    def _build_internet_panel(self, parent: QWidget) -> QFrame:
+        panel = QFrame(parent)
+        panel.setObjectName("Card")
+        panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(14, 12, 14, 14)
+        box.setSpacing(8)
+        title = QLabel("Интернет", panel)
+        title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        box.addWidget(title)
+        self._internet_zapret_pill, self._internet_zapret_btn = self._make_internet_tool_row(
+            panel, box, "zapret", "zapret"
+        )
+        self._internet_proxy_pill, self._internet_proxy_btn = self._make_internet_tool_row(
+            panel, box, "proxy", "TgWsProxy"
+        )
+        return panel
+
+    def _make_internet_tool_row(
+        self, panel: QFrame, box: QVBoxLayout, key: str, title: str
+    ) -> tuple[Pill, QPushButton]:
+        row = QFrame(panel)
+        row.setObjectName("LibraryRow")
+        row.setFixedHeight(44)
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(10, 4, 6, 4)
+        row_layout.setSpacing(8)
+        name = QLabel(title, row)
+        name.setStyleSheet("font-weight: 600;")
+        row_layout.addWidget(name, 1)
+        pill = Pill("Выкл", "off", row)
+        pill.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        row_layout.addWidget(pill, 0, Qt.AlignVCenter)
+        button = QPushButton("Включить", row)
+        button.setObjectName("Secondary")
+        button.setCursor(Qt.PointingHandCursor)
+        button.setMinimumWidth(96)
+        button.clicked.connect(lambda _checked=False, tool=key: self.internet_toggle_requested.emit(tool))
+        row_layout.addWidget(button, 0, Qt.AlignVCenter)
+        box.addWidget(row)
+        return pill, button
+
+    def set_internet_state(self, state: dict[str, Any] | None) -> None:
+        data = dict(state or {})
+        self._apply_internet_tool_state(
+            self._internet_zapret_pill, self._internet_zapret_btn, data.get("zapret") or {}
+        )
+        self._apply_internet_tool_state(
+            self._internet_proxy_pill, self._internet_proxy_btn, data.get("proxy") or {}
+        )
+
+    @staticmethod
+    def _apply_internet_tool_state(pill: Pill, button: QPushButton, state: dict[str, Any]) -> None:
+        running = bool(state.get("running"))
+        busy = bool(state.get("busy"))
+        available = bool(state.get("available", True))
+        if busy:
+            label = str(state.get("busy_label") or ("Остановка…" if running else "Запуск…"))
+            pill.setText(label)
+            pill.set_tone("busy")
+            button.setText(label)
+            button.setEnabled(False)
+            return
+        if not available:
+            pill.setText("Нет")
+            pill.set_tone("off")
+            button.setText("Включить")
+            button.setEnabled(False)
+            button.setToolTip("Компоненты недоступны")
+            return
+        button.setToolTip("")
+        button.setEnabled(True)
+        if running:
+            pill.setText("Вкл")
+            pill.set_tone("on")
+            button.setText("Выключить")
+        else:
+            pill.setText("Выкл")
+            pill.set_tone("off")
+            button.setText("Включить")
 
     def _open_discord(self) -> None:
         try:

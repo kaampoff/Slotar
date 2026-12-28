@@ -749,6 +749,73 @@ class InternetUiSmokeTests(unittest.TestCase):
             menu.deleteLater()
         self.app.processEvents()
 
+    def test_main_menu_internet_tool_buttons_emit_and_update(self):
+        from ui.pages.main_menu_page import MainMenuPage
+
+        menu = MainMenuPage(FakeConfig())
+        try:
+            clicked: list[str] = []
+            menu.internet_toggle_requested.connect(clicked.append)
+            menu._internet_zapret_btn.click()
+            menu._internet_proxy_btn.click()
+            self.assertEqual(clicked, ["zapret", "proxy"])
+
+            menu.set_internet_state(
+                {
+                    "zapret": {"running": True, "busy": False, "available": True},
+                    "proxy": {"running": False, "busy": False, "available": True},
+                }
+            )
+            self.assertEqual(menu._internet_zapret_btn.text(), "Выключить")
+            self.assertEqual(menu._internet_zapret_pill.property("tone"), "on")
+            self.assertEqual(menu._internet_proxy_btn.text(), "Включить")
+            self.assertTrue(menu._internet_proxy_btn.isEnabled())
+
+            menu.set_internet_state(
+                {
+                    "zapret": {"running": False, "busy": False, "available": False},
+                    "proxy": {"running": False, "busy": True, "available": True, "busy_label": "Запуск…"},
+                }
+            )
+            self.assertFalse(menu._internet_zapret_btn.isEnabled())
+            self.assertEqual(menu._internet_zapret_pill.text(), "Нет")
+            self.assertFalse(menu._internet_proxy_btn.isEnabled())
+            self.assertEqual(menu._internet_proxy_btn.text(), "Запуск…")
+        finally:
+            menu.deleteLater()
+        self.app.processEvents()
+
+    def test_internet_toggle_tool_starts_and_stops_both(self):
+        from ui.pages.internet_page import InternetPage
+
+        page = InternetPage(FakeConfig())
+        try:
+            with (
+                mock.patch.object(page, "_start_proxy") as start_proxy,
+                mock.patch.object(page, "_stop_proxy") as stop_proxy,
+                mock.patch.object(page, "_start_zapret") as start_zapret,
+                mock.patch.object(page, "_stop_zapret") as stop_zapret,
+            ):
+                with (
+                    mock.patch.object(page._proxy, "is_running", return_value=False),
+                    mock.patch.object(page._zapret, "is_running", return_value=False),
+                ):
+                    page.toggle_tool("zapret")
+                    page.toggle_tool("proxy")
+                start_zapret.assert_called_once_with(quiet=False)
+                start_proxy.assert_called_once_with(quiet=False)
+                with (
+                    mock.patch.object(page._proxy, "is_running", return_value=True),
+                    mock.patch.object(page._zapret, "is_running", return_value=True),
+                ):
+                    page.toggle_tool("zapret")
+                    page.toggle_tool("proxy")
+                stop_zapret.assert_called_once_with(quiet=False)
+                stop_proxy.assert_called_once_with(quiet=False)
+        finally:
+            page.shutdown()
+        self.app.processEvents()
+
     def test_english_translations_for_internet(self):
         from core import i18n
 
